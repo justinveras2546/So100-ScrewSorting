@@ -26,3 +26,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Plugins pytest de ROS 2 (chargés via le PYTHONPATH de /opt/ros) : inutiles ici et
+# cassés hors du Python système (launch_testing requiert lark)
+addopts = "-p no:launch_testing -p no:launch_ros -p no:ament_copyright -p no:ament_flake8 -p no:ament_lint -p no:ament_pep257 -p no:ament_xmllint"
