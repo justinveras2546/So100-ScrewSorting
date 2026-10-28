@@ -15,9 +15,20 @@ pytest
 ```
 
 > **Conflit OpenCV** : lerobot dépend de `opencv-python-headless`, ce projet de
-> `opencv-contrib-python`. Les deux fournissent le module `cv2` ; si `cv2` devient
-> incohérent après l'installation de l'extra `robot` :
-> `pip uninstall -y opencv-python-headless opencv-contrib-python && pip install "opencv-contrib-python<4.14"`
+> `opencv-contrib-python`. Les deux écrivent le module `cv2` ; installé en dernier, le
+> headless désactive les fenêtres (`cv2.imshow` : « function is not implemented »), utilisées
+> par les scripts de calibration et de carte. Après l'installation de l'extra `robot` :
+> `pip install --force-reinstall --no-deps "opencv-contrib-python==4.13.0.92"`
+>
+> **ROS 2 / `PYTHONPATH`** : si le shell ajoute `/usr/lib/python3/dist-packages` au
+> `PYTHONPATH` (fréquent avec ROS), ces paquets passent **avant** ceux du venv : numpy 1.26,
+> OpenCV 4.6 d'apt… au lieu des versions du venv, et pip saute des dépendances qu'il croit
+> déjà installées (ex. `pyserial`, requis par le bus Feetech). Installer et lancer le projet
+> avec `env -u PYTHONPATH` (ou retirer cet ajout du `~/.bashrc`) :
+> `env -u PYTHONPATH pip install -e ".[robot,dev]"`, `env -u PYTHONPATH python scripts/...`
+>
+> Le message `ERROR: pip's dependency resolver...` qui cite `tables`, `dask` ou `colcon-core`
+> concerne des paquets système, pas ce projet.
 
 Récupérer ensuite le URDF du SO-100 : voir [urdf/README.md](urdf/README.md).
 
