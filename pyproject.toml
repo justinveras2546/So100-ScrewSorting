@@ -14,6 +14,7 @@ dependencies = [
     "opencv-contrib-python>=4.9,<4.14",
     "ikpy>=4.3",
     "pyyaml>=6.0",
+    "scipy>=1.10",  # bundle adjustment (least_squares)
 ]
 
 [project.optional-dependencies]

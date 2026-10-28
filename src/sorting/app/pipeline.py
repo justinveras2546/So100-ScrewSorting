@@ -8,11 +8,12 @@ from typing import Callable, Protocol
 
 import numpy as np
 
-from sorting.geometry.transforms import compose, make_T, rot_z
+from sorting.geometry.transforms import compose, invert_T, make_T, rot_z
 from sorting.robot.controller import RobotController
 from sorting.types import Detection
 from sorting.vision.mapping import pixel_ray, ray_plane_intersection
 from sorting.vision.recognition import Match2D
+from sorting.vision.slam import VisualMap, VisualSlam
 
 log = logging.getLogger(__name__)
 
@@ -27,14 +28,19 @@ class Localizer:
 
     K: np.ndarray
     dist: np.ndarray | None
-    T_gripper_cam: np.ndarray
     plane_n: np.ndarray = field(default_factory=lambda: np.array([0.0, 0.0, 1.0]))
     plane_d: float = 0.0
     yaw_probe_px: float = 30.0
 
-    def localize(self, m: Match2D, T_base_gripper: np.ndarray) -> Detection | None:
+    @classmethod
+    def from_map(cls, K: np.ndarray, dist: np.ndarray | None, vmap: VisualMap, threshold: float = 0.005) -> "Localizer":
+        """Plan de table estimé par RANSAC sur le nuage de la carte SLAM."""
+        n, d, inliers = vmap.fit_table_plane(threshold)
+        log.info("Plan de table (carte) : n=%s d=%.4f, %.0f%% d'inliers", np.round(n, 3), d, 100 * inliers.mean())
+        return cls(K, dist, n, d)
+
+    def localize(self, m: Match2D, T_base_cam: np.ndarray) -> Detection | None:
         """Rayon caméra ∩ plan de table ; lacet obtenu en projetant aussi un point le long de l'axe x."""
-        T_base_cam = compose(T_base_gripper, self.T_gripper_cam)
         p = self._project(m.center_px, T_base_cam)
         if p is None:
             return None
@@ -59,23 +65,50 @@ def merge_detections(dets: list[Detection], radius: float = 0.03) -> list[Detect
 
 
 class SortingPipeline:
-    """Orchestre le scan, la localisation et le tri."""
+    """Orchestre le scan, la localisation et le tri.
 
-    def __init__(self, controller: RobotController, grab: Callable[[], np.ndarray], recognizer: Recognizer, localizer: Localizer):
+    Si `slam` est fourni (carte du bureau chargée), la pose caméra de chaque vue est estimée
+    visuellement contre la carte, la FK + hand-eye servant d'a priori ; sinon FK + hand-eye seuls.
+    """
+
+    def __init__(
+        self,
+        controller: RobotController,
+        grab: Callable[[], np.ndarray],
+        recognizer: Recognizer,
+        localizer: Localizer,
+        T_gripper_cam: np.ndarray,
+        slam: VisualSlam | None = None,
+    ):
         self.ctrl = controller
         self.grab = grab
         self.recognizer = recognizer
         self.localizer = localizer
+        self.T_gripper_cam = T_gripper_cam
+        self.slam = slam
+
+    def camera_pose(self, img: np.ndarray) -> np.ndarray:
+        """T_base_cam de la vue courante : SLAM (localisation seule) si disponible, sinon FK."""
+        T_prior = compose(self.ctrl.kin.fk(self.ctrl.current().arm()), self.T_gripper_cam)
+        if self.slam is None:
+            return T_prior
+        res = self.slam.process(img, T_prior=T_prior, mapping=False)
+        if res.source == "visual":
+            corr = invert_T(T_prior) @ res.T_world_cam
+            log.debug("Correction visuelle de la pose caméra : %.1f mm", 1000 * np.linalg.norm(corr[:3, 3]))
+            return res.T_world_cam
+        log.warning("SLAM : vue non localisée, repli sur la FK")
+        return T_prior
 
     def scan(self) -> list[Detection]:
         """Parcourt les poses de scan et renvoie les détections fusionnées (repère base)."""
         dets: list[Detection] = []
         for i in range(self.ctrl.n_scan_poses):
             self.ctrl.go_scan_pose(i)
-            T_base_gripper = self.ctrl.kin.fk(self.ctrl.current().arm())
             img = self.grab()
+            T_base_cam = self.camera_pose(img)
             for m in self.recognizer.detect(img):
-                det = self.localizer.localize(m, T_base_gripper)
+                det = self.localizer.localize(m, T_base_cam)
                 if det is not None:
                     dets.append(det)
         merged = merge_detections(dets)

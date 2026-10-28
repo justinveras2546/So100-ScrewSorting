@@ -31,3 +31,8 @@ def load_robot_config(path: str | Path | None = None) -> dict[str, Any]:
 def load_camera_config(path: str | Path | None = None) -> dict[str, Any]:
     """Charge config/camera.yaml (ou le chemin donné)."""
     return load_yaml(path or CONFIG_DIR / "camera.yaml")
+
+
+def load_slam_config(path: str | Path | None = None) -> dict[str, Any]:
+    """Charge config/slam.yaml (ou le chemin donné)."""
+    return load_yaml(path or CONFIG_DIR / "slam.yaml")

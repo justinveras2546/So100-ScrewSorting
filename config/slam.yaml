@@ -1,0 +1,29 @@
+# SLAM visuel : carte du bureau à partir des points ORB (src/sorting/vision/slam)
+map: data/maps/desk_map.npz
+
+slam:
+  n_features: 2000
+  n_levels: 4               # peu de niveaux de pyramide = points mieux localisés
+  ratio: 0.8                # ratio test de Lowe
+  search_radius_px: 60      # recherche guidée autour de la projection a priori
+  pnp_reproj_px: 3.0
+  min_tracked: 30
+  min_init_matches: 80
+  kf_min_translation: 0.03  # m entre keyframes
+  kf_min_rotation_deg: 8.0
+  kf_min_tracked_ratio: 0.5
+  min_parallax_deg: 1.0
+  max_reproj_px: 2.0
+  ba_every: 5               # BA local toutes les 5 keyframes
+  ba_window: 6
+  prior_sigma_t: 0.01       # m, incertitude FK + hand-eye. TODO: ajuster après calibration
+  prior_sigma_r_deg: 2.0
+
+# Parcours d'exploration (TCP, repère base). TODO: adapter à la zone atteignable du bureau.
+exploration:
+  x: [0.14, 0.30]
+  y: [-0.12, 0.12]
+  z: [0.26, 0.20]           # hauteurs du TCP ; 2 niveaux = échelle métrique mieux contrainte
+  step: 0.04                # pas de la grille : garder >= 60 % de recouvrement entre vues
+  yaw_deg: 0.0
+  settle_s: 0.3             # attente après mouvement (flou de bougé)
