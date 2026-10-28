@@ -1,0 +1,133 @@
+"""Contrôle haut niveau : trajectoires articulaires, pick & place, garde-fous."""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Callable, Protocol
+
+import numpy as np
+
+from sorting.geometry.transforms import make_T
+from sorting.robot.driver import Driver
+from sorting.types import ARM_JOINTS, GRIPPER, JointState
+
+log = logging.getLogger(__name__)
+
+
+class SafetyError(RuntimeError):
+    """Consigne refusée par un garde-fou (workspace, vitesse)."""
+
+
+class KinematicsLike(Protocol):
+    def fk(self, q_deg) -> np.ndarray: ...
+    def ik(self, T_target: np.ndarray, q_init=None) -> np.ndarray: ...
+
+
+class RobotController:
+    """Pilote le bras via un Driver et une cinématique (angles driver en degrés)."""
+
+    def __init__(self, driver: Driver, kinematics: KinematicsLike, cfg: dict[str, Any], sleep: Callable[[float], None] = time.sleep):
+        self.driver = driver
+        self.kin = kinematics
+        self.cfg = cfg
+        self.sleep = sleep
+        motion = cfg.get("motion", {})
+        self.max_speed = float(motion.get("max_speed_deg_s", 45.0))
+        self.rate_hz = float(motion.get("rate_hz", 30.0))
+        ws = cfg.get("workspace", {})
+        self.z_min = float(ws.get("z_min", 0.01))
+        self.r_max = float(ws.get("r_max", 0.40))
+        self.approach_height = float(ws.get("approach_height", 0.05))
+        self.grasp_z_offset = float(ws.get("grasp_z_offset", 0.0))
+        grip = cfg.get("gripper", {})
+        self.grip_open = float(grip.get("open", 60.0))
+        self.grip_closed = float(grip.get("closed", 5.0))
+        self.grip_wait = float(grip.get("wait_s", 0.6))
+
+    # --- garde-fous ---
+    def check_pose(self, T: np.ndarray) -> None:
+        """Lève SafetyError si la position TCP sort du workspace."""
+        x, y, z = T[:3, 3]
+        if z < self.z_min - 1e-9:
+            raise SafetyError(f"z={z:.3f} m < z_min={self.z_min:.3f} m")
+        if np.hypot(x, y) > self.r_max:
+            raise SafetyError(f"portée {np.hypot(x, y):.3f} m > r_max={self.r_max:.3f} m")
+
+    def check_joints(self, q_arm) -> None:
+        """Vérifie, via la FK, qu'une configuration articulaire est dans le workspace."""
+        self.check_pose(self.kin.fk(q_arm))
+
+    # --- mouvements ---
+    def current(self) -> JointState:
+        return self.driver.read_joints()
+
+    def move_to_joints(self, target: JointState, speed_deg_s: float | None = None, check: bool = True) -> None:
+        """Interpolation linéaire articulaire à ~rate_hz, vitesse bornée par max_speed."""
+        speed = min(speed_deg_s or self.max_speed, self.max_speed)
+        if speed <= 0:
+            raise SafetyError("vitesse nulle ou négative")
+        start = self.current()
+        names = [n for n in target.positions if n in start.positions]
+        q0 = np.array([start.positions[n] for n in names])
+        q1 = np.array([target.positions[n] for n in names])
+        has_arm = all(n in target.positions for n in ARM_JOINTS)
+        if check and has_arm:
+            self.check_joints(target.arm())
+        n_steps = max(1, int(np.ceil(np.max(np.abs(q1 - q0), initial=0.0) / speed * self.rate_hz)))
+        dt = 1.0 / self.rate_hz
+        for k in range(1, n_steps + 1):
+            q = q0 + (q1 - q0) * k / n_steps
+            step = JointState(dict(zip(names, map(float, q))))
+            if check and has_arm:
+                self.check_joints(step.arm())
+            self.driver.write_joints(step)
+            self.sleep(dt)
+
+    def move_to_pose(self, T_base_gripper: np.ndarray, speed_deg_s: float | None = None) -> np.ndarray:
+        """IK puis mouvement articulaire. Renvoie les angles bras atteints."""
+        self.check_pose(T_base_gripper)
+        q = self.kin.ik(T_base_gripper, q_init=self.current().arm())
+        self.move_to_joints(JointState.from_arm(q), speed_deg_s)
+        return q
+
+    def set_gripper(self, value: float) -> None:
+        self.driver.write_joints(JointState({GRIPPER: float(value)}))
+        self.sleep(self.grip_wait)
+
+    def open_gripper(self) -> None:
+        self.set_gripper(self.grip_open)
+
+    def close_gripper(self) -> None:
+        self.set_gripper(self.grip_closed)
+
+    # --- primitives de tâche ---
+    def go_scan_pose(self, i: int) -> None:
+        """Va à la i-ème pose de scan (angles de robot.yaml)."""
+        poses = self.cfg.get("scan_poses", [])
+        self.move_to_joints(JointState.from_arm(poses[i]), check=False)
+
+    @property
+    def n_scan_poses(self) -> int:
+        return len(self.cfg.get("scan_poses", []))
+
+    def pick(self, T_base_obj: np.ndarray) -> None:
+        """Pré-approche au-dessus de l'objet, descente, fermeture, remontée."""
+        p = T_base_obj[:3, 3]
+        R = T_base_obj[:3, :3]
+        grasp_z = max(p[2] + self.grasp_z_offset, self.z_min)
+        T_grasp = make_T(R, [p[0], p[1], grasp_z])
+        T_pre = make_T(R, [p[0], p[1], grasp_z + self.approach_height])
+        self.open_gripper()
+        self.move_to_pose(T_pre)
+        self.move_to_pose(T_grasp, speed_deg_s=self.max_speed / 2)
+        self.close_gripper()
+        self.move_to_pose(T_pre, speed_deg_s=self.max_speed / 2)
+
+    def place(self, cls: str) -> None:
+        """Dépose dans le bac de la classe (pose articulaire de robot.yaml)."""
+        bins = self.cfg.get("bins", {})
+        if cls not in bins:
+            raise KeyError(f"Pas de bac configuré pour la classe '{cls}'")
+        self.move_to_joints(JointState.from_arm(bins[cls]), check=False)
+        self.open_gripper()

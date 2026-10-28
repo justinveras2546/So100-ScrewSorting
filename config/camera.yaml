@@ -1,0 +1,13 @@
+# Caméra eye-in-hand
+index: 0          # TODO: index /dev/videoN de la caméra du poignet
+width: 1280
+height: 720
+fps: 30
+intrinsics: config/calib/intrinsics.npz   # K, dist (scripts/calibrate_intrinsics.py)
+hand_eye: config/calib/hand_eye.npz       # T_gripper_cam (scripts/calibrate_hand_eye.py)
+
+# Mire de calibration (damier) : coins intérieurs et taille d'une case
+board:
+  cols: 9
+  rows: 6
+  square_size: 0.025   # m — TODO: mesurer la mire imprimée

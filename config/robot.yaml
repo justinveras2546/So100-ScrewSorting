@@ -1,0 +1,56 @@
+# Bras SO-100 (LeRobot, servos Feetech STS3215)
+port: /dev/ttyACM0       # TODO: port série (lerobot-find-port)
+id: so100_follower_1     # identifiant de calibration LeRobot
+max_relative_target: 20.0  # deg, bridage LeRobot par commande (null pour désactiver)
+
+kinematics:
+  urdf: urdf/so100.urdf
+  base_link: Base          # TODO: vérifier dans le URDF
+  last_joint: Wrist_Roll   # TODO: vérifier dans le URDF
+  # moteur LeRobot -> joint URDF (TODO: vérifier les noms)
+  joints:
+    shoulder_pan: Rotation
+    shoulder_lift: Pitch
+    elbow_flex: Elbow
+    wrist_flex: Wrist_Pitch
+    wrist_roll: Wrist_Roll
+  # q_urdf = sign * (q_driver - offset). LeRobot (use_degrees) met 0° au milieu de la
+  # plage calibrée, pas au zéro URDF. TODO: mesurer offset en plaçant le bras dans
+  # la pose zéro du URDF et en lisant les angles (scripts/teleop_check_fk.py).
+  offsets_deg: {shoulder_pan: 0.0, shoulder_lift: 0.0, elbow_flex: 0.0, wrist_flex: 0.0, wrist_roll: 0.0}
+  signs: {shoulder_pan: 1, shoulder_lift: 1, elbow_flex: 1, wrist_flex: 1, wrist_roll: 1}
+  # Translation du dernier lien vers le centre de saisie (TCP), en m. TODO: mesurer.
+  tcp_offset: [0.0, 0.0, 0.0]
+  # Axe du repère TCP qui doit pointer vers le bas pour une approche verticale
+  # ("X", "Y", "Z", "-X", ...). TODO: vérifier avec teleop_check_fk.py
+  approach_axis: "Z"
+
+gripper:
+  open: 60.0     # plage LeRobot 0..100
+  closed: 5.0    # TODO: ajuster selon les objets
+  wait_s: 0.6
+
+motion:
+  max_speed_deg_s: 45.0
+  rate_hz: 30.0
+
+workspace:
+  z_min: 0.01            # m, hauteur TCP minimale (repère base)
+  r_max: 0.40            # m, portée horizontale max
+  approach_height: 0.05  # m, pré-approche au-dessus de l'objet
+  grasp_z_offset: 0.0    # m, décalage vertical au moment de la saisie
+
+# Plan de table de repli si l'estimation RANSAC n'est pas disponible : z = table_z (repère base)
+table_z: 0.0             # TODO: mesurer
+
+# Poses de scan : angles (deg, unités driver) pour shoulder_pan, shoulder_lift,
+# elbow_flex, wrist_flex, wrist_roll. TODO: relever en téléopération.
+scan_poses:
+  - [0.0, 0.0, 0.0, 0.0, 0.0]
+  - [20.0, 0.0, 0.0, 0.0, 0.0]
+  - [-20.0, 0.0, 0.0, 0.0, 0.0]
+
+# Pose de dépose par classe (mêmes conventions). TODO: relever en téléopération.
+bins:
+  cube: [60.0, 0.0, 0.0, 0.0, 0.0]
+  cylinder: [-60.0, 0.0, 0.0, 0.0, 0.0]

@@ -1,0 +1,9 @@
+data/captures/*
+!data/captures/.gitkeep
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
