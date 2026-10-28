@@ -11,23 +11,28 @@ import numpy as np
 class Camera:
     """Caméra OpenCV (cv2.VideoCapture). Utilisable comme context manager."""
 
-    def __init__(self, index: int = 0, width: int | None = None, height: int | None = None, fps: int | None = None):
+    def __init__(self, index: int | str = 0, width: int | None = None, height: int | None = None,
+                 fps: int | None = None, fourcc: str | None = None):
+        """`index` : numéro /dev/videoN ou chemin stable (/dev/v4l/by-id/...)."""
         self.index = index
         self.width = width
         self.height = height
         self.fps = fps
+        self.fourcc = fourcc
         self._cap: cv2.VideoCapture | None = None
 
     @classmethod
     def from_config(cls, cfg: dict[str, Any]) -> "Camera":
         """Construit depuis camera.yaml."""
-        return cls(cfg.get("index", 0), cfg.get("width"), cfg.get("height"), cfg.get("fps"))
+        return cls(cfg.get("index", 0), cfg.get("width"), cfg.get("height"), cfg.get("fps"), cfg.get("fourcc"))
 
     def open(self) -> None:
         """Ouvre le périphérique et applique la résolution demandée."""
-        self._cap = cv2.VideoCapture(self.index)
+        self._cap = cv2.VideoCapture(self.index, cv2.CAP_V4L2)
         if not self._cap.isOpened():
             raise RuntimeError(f"Impossible d'ouvrir la caméra {self.index}")
+        if self.fourcc:  # avant la résolution : MJPG requis en USB 2 pour 1080p à 30 i/s
+            self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.fourcc))
         if self.width:
             self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         if self.height:
