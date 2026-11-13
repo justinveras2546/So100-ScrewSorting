@@ -9,3 +9,5 @@ build/
 dist/
 data/maps/*
 !data/maps/.gitkeep
+data/stereo/*
+!data/stereo/.gitkeep
