@@ -9,7 +9,7 @@ from typing import Any, Callable, Protocol
 import numpy as np
 
 from sorting.geometry.transforms import make_T
-from sorting.robot.driver import Driver
+from sorting.robot_control.driver import Driver
 from sorting.types import ARM_JOINTS, GRIPPER, JointState
 
 log = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ class KinematicsLike(Protocol):
 class RobotController:
     """Pilote le bras via un Driver et une cinématique (angles driver en degrés)."""
 
-    def __init__(self, driver: Driver, kinematics: KinematicsLike, cfg: dict[str, Any], sleep: Callable[[float], None] = time.sleep):
+    def __init__(self, driver: Driver, kinematics: KinematicsLike | None, cfg: dict[str, Any], sleep: Callable[[float], None] = time.sleep):
         self.driver = driver
         self.kin = kinematics
         self.cfg = cfg
@@ -56,7 +56,25 @@ class RobotController:
 
     def check_joints(self, q_arm) -> None:
         """Vérifie, via la FK, qu'une configuration articulaire est dans le workspace."""
+        if self.kin is None:
+            raise SafetyError("pas de cinématique chargée : utiliser check=False pour un mouvement articulaire")
         self.check_pose(self.kin.fk(q_arm))
+
+    # --- couple ---
+    def release(self) -> None:
+        """Coupe le couple : le bras se déplace à la main (attention, il tombe s'il n'est pas tenu)."""
+        self.driver.set_torque(False)
+
+    def hold_current(self) -> JointState:
+        """Réactive le couple SANS à-coup : la consigne est d'abord recopiée sur la position lue.
+
+        Sans cela, les servos repartiraient vers la dernière consigne écrite avant la
+        coupure du couple, ce qui peut faire sauter le bras.
+        """
+        q = self.current()
+        self.driver.write_joints(q)
+        self.driver.set_torque(True)
+        return q
 
     # --- mouvements ---
     def current(self) -> JointState:
