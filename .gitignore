@@ -1,5 +1,4 @@
-data/captures/*
-!data/captures/.gitkeep
+
 __pycache__/
 *.pyc
 .venv/
@@ -7,7 +6,4 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
-data/maps/*
-!data/maps/.gitkeep
-data/stereo/*
-!data/stereo/.gitkeep
+
