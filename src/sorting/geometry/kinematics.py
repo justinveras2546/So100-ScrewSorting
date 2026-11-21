@@ -1,4 +1,4 @@
-"""Cinématique directe/inverse du SO-100 via ikpy.
+"""Cinématique directe (ikpy, depuis le URDF) et inverse (moindres carrés scipy) du SO-101.
 
 Les angles exposés sont en degrés « driver » (convention LeRobot use_degrees=True),
 dans l'ordre ARM_JOINTS. La conversion vers les angles URDF est :
@@ -20,6 +20,8 @@ from sorting.types import ARM_JOINTS
 log = logging.getLogger(__name__)
 
 _AXES = {"X": 0, "Y": 1, "Z": 2}
+_DOWN = np.array([0.0, 0.0, -1.0])
+_DEG = 180.0 / np.pi
 
 
 class IKError(RuntimeError):
@@ -113,55 +115,81 @@ class Kinematics:
         """FK : 5 angles driver (deg) -> T_base_gripper (4x4, TCP)."""
         return np.asarray(self.chain.forward_kinematics(self._to_full(q_deg)), dtype=float)
 
-    def ik(self, T_target: np.ndarray, q_init=None, tol_pos: float = 5e-3, tol_yaw_deg: float = 5.0) -> np.ndarray:
+    def ik(self, T_target: np.ndarray, q_init=None, tol_pos: float = 2e-3, tol_axis_deg: float = 2.0,
+           tol_yaw_deg: float = 5.0) -> np.ndarray:
         """IK : T_base_gripper cible -> 5 angles driver (deg).
 
-        Bras 5 DDL : on impose la position et l'axe d'approche vertical (vers le bas),
-        puis wrist_roll est ajusté pour aligner le lacet sur celui de T_target.
-        Lève IKError si l'erreur de position dépasse tol_pos (m).
+        Bras 5 DDL : on impose la position, l'axe d'approche vertical (vers le bas) et le
+        lacet de T_target, dans les butées du URDF. Moindres carrés bornés (scipy) lancés
+        depuis q_init puis depuis une grille de configurations « coude haut » : l'optimiseur
+        local d'ikpy restait bloqué dans des minimums locaux. Parmi les solutions valides,
+        on garde la plus proche de q_init (continuité du mouvement).
+        Lève IKError si la position ou l'axe d'approche ne sont pas atteints.
         """
+        from scipy.optimize import least_squares
+
         q0 = np.zeros(len(ARM_JOINTS)) if q_init is None else np.asarray(q_init, dtype=float)
-        target_pos = T_target[:3, 3]
-        down = np.array([0.0, 0.0, -1.0]) * self.approach_sign
-        full = self.chain.inverse_kinematics(
-            target_position=target_pos,
-            target_orientation=down,
-            orientation_mode=self.approach_axis,
-            initial_position=self._to_full(q0),
-        )
-        q = self._from_full(full)
+        lo, hi = self.bounds_deg()
+        p_t = np.asarray(T_target[:3, 3], dtype=float)
+        yaw_t = self._yaw_dir(T_target)
 
-        # Ajustement du lacet par wrist_roll (rotation autour de l'axe d'approche)
-        T = self.fk(q)
-        yaw_err = _yaw_about_down(T, T_target)
-        roll = ARM_JOINTS.index("wrist_roll")
-        for _ in range(2):
-            q[roll] += self.signs[roll] * yaw_err * self._roll_dir(q)
-            yaw_err = _yaw_about_down(self.fk(q), T_target)
-        q[roll] = _wrap_deg(q[roll] - self.offsets[roll]) + self.offsets[roll]
+        def residuals(q):
+            T = self.fk(q)
+            r_pos = (T[:3, 3] - p_t) * 1000.0                     # mm
+            r_axis = np.cross(self._approach(T), _DOWN) * _DEG    # ~deg
+            r_yaw = (self._yaw_dir(T) - yaw_t) * _DEG             # ~deg
+            return np.concatenate([r_pos, r_axis, r_yaw])
 
-        err = float(np.linalg.norm(self.fk(q)[:3, 3] - target_pos))
-        if err > tol_pos:
-            raise IKError(f"IK : erreur de position {err * 1000:.1f} mm > {tol_pos * 1000:.1f} mm")
-        if abs(_yaw_about_down(self.fk(q), T_target)) > tol_yaw_deg:
-            log.warning("IK : lacet non atteint (%.1f°)", _yaw_about_down(self.fk(q), T_target))
+        best, valid = None, []
+        for seed in self._ik_seeds(q0, lo, hi):
+            sol = least_squares(residuals, seed, bounds=(lo, hi), method="trf", max_nfev=300,
+                                xtol=1e-10, ftol=1e-10)
+            errs = self._pose_errors(sol.x, p_t, yaw_t)
+            if best is None or errs[0] + errs[1] / 1000 < best[1][0] + best[1][1] / 1000:
+                best = (sol.x, errs)
+            if errs[0] <= tol_pos and errs[1] <= tol_axis_deg:
+                valid.append((sol.x, errs))
+                if len(valid) >= 3 or np.allclose(seed, np.clip(q0, lo, hi)):
+                    break  # la graine q_init a convergé : solution continue, inutile de chercher plus
+
+        if not valid:
+            q, (e_pos, e_axis, _) = best
+            raise IKError(f"IK : cible non atteinte (position {e_pos * 1000:.1f} mm, axe {e_axis:.1f}°)")
+        q, (_, _, e_yaw) = min(valid, key=lambda s: np.linalg.norm(s[0] - q0))
+        if e_yaw > tol_yaw_deg:
+            log.warning("IK : lacet non atteint (%.1f°)", e_yaw)
         return q
 
-    def _roll_dir(self, q: np.ndarray) -> float:
-        """Signe reliant +wrist_roll (URDF) à +lacet autour de z base (dépend du montage)."""
-        roll = ARM_JOINTS.index("wrist_roll")
-        dq = np.zeros_like(q)
-        dq[roll] = self.signs[roll] * 1.0
-        d = _yaw_about_down(self.fk(q + dq), self.fk(q))
-        return 1.0 if d >= 0 else -1.0
+    def bounds_deg(self) -> tuple[np.ndarray, np.ndarray]:
+        """Butées articulaires du URDF converties en degrés driver."""
+        b = np.array([self.chain.links[i].bounds for i in self._idx], dtype=float)
+        ends = np.rad2deg(b) / self.signs[:, None] + self.offsets[:, None]
+        # LeRobot (use_degrees) ne dépasse jamais +-180 deg, même pour le moteur à tour complet
+        return np.maximum(ends.min(axis=1), -180.0), np.minimum(ends.max(axis=1), 180.0)
 
+    def _approach(self, T: np.ndarray) -> np.ndarray:
+        """Axe d'approche du TCP (doit valoir -z base pour une saisie verticale)."""
+        return T[:3, _AXES[self.approach_axis]] * self.approach_sign
 
-def _wrap_deg(a: float) -> float:
-    return (a + 180.0) % 360.0 - 180.0
+    def _yaw_dir(self, T: np.ndarray) -> np.ndarray:
+        """Direction horizontale (cos, sin) du premier axe du TCP perpendiculaire à l'approche."""
+        ref = 0 if self.approach_axis != "X" else 1
+        v = T[:2, ref]
+        return v / max(float(np.linalg.norm(v)), 1e-9)
 
+    def _pose_errors(self, q, p_t, yaw_t) -> tuple[float, float, float]:
+        """(position m, axe d'approche deg, lacet deg) de la configuration q."""
+        T = self.fk(q)
+        e_pos = float(np.linalg.norm(T[:3, 3] - p_t))
+        e_axis = float(np.degrees(np.arccos(np.clip(self._approach(T) @ _DOWN, -1.0, 1.0))))
+        e_yaw = float(np.degrees(np.arccos(np.clip(self._yaw_dir(T) @ yaw_t, -1.0, 1.0))))
+        return e_pos, e_axis, e_yaw
 
-def _yaw_about_down(T: np.ndarray, T_ref: np.ndarray) -> float:
-    """Différence de lacet (deg, autour de z base) entre les axes x de T_ref et T."""
-    a = np.arctan2(T_ref[1, 0], T_ref[0, 0])
-    b = np.arctan2(T[1, 0], T[0, 0])
-    return float(np.degrees(np.arctan2(np.sin(a - b), np.cos(a - b))))
+    @staticmethod
+    def _ik_seeds(q0, lo, hi):
+        """q_init d'abord, puis une grille de postures (épaule, coude, poignet) autour de q_init."""
+        yield np.clip(q0, lo, hi)
+        for lift in (-40.0, -10.0, 20.0):
+            for elbow in (20.0, 50.0, 80.0):
+                for flex in (30.0, 60.0, 90.0):
+                    yield np.clip(np.array([q0[0], lift, elbow, flex, q0[4]]), lo + 1e-6, hi - 1e-6)

@@ -1,8 +1,10 @@
 # Stéréo eye-in-hand : 2 x InnoMaker U20CAM-1080P, axes parallèles, base 50 mm.
-# Index OpenCV (Windows : 1 = webcam intégrée du PC) ou chemin stable sous Linux
-# (/dev/v4l/by-id/usb-Innomaker_..-video-index0).
-left: 2
-right: 0
+# Index OpenCV (Windows : 1 = webcam intégrée du PC) ou chemin stable sous Linux.
+# Linux : les deux U20CAM ont le même numéro de série (SN0001), donc /dev/v4l/by-id ne
+# distingue pas les deux caméras. On utilise by-path (= port USB physique) : ne pas
+# changer les câbles de port. Actuellement : 4.3 -> /dev/video2, 4.4 -> /dev/video4.
+left: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.4:1.0-video-index0   # /dev/video4
+right: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.3:1.0-video-index0  # /dev/video2
 width: 1920      # la calibration n'est valable QUE dans cette résolution
 height: 1080
 fps: 30
@@ -31,14 +33,14 @@ intrinsics_right: config/calib/intrinsics_right.npz
 #   chessboard : cols x rows = coins INTÉRIEURS (damier 10 x 7 cases -> 9 x 6)
 #   charuco    : cols x rows = nombre de CASES (scripts/make_charuco.py)
 board:
-  type: chessboard
-  cols: 9
-  rows: 6
-  square_size: 0.025   # TODO : mesurer la mire imprimée (la baseline en dépend)
-  # pour une ChArUco :
-  # type: charuco
+  type: charuco        # mire d'exemple OpenCV (docs.opencv.org/4.13.0/charucoboard.png)
+  cols: 5
+  rows: 7
+  square_size: 0.0328  # mesuré au pied à coulisse : 32,8 mm
+  marker_size: 0.0164  # rapport 0,5 de la mire OpenCV -> À MESURER pour confirmer
+  dictionary: DICT_6X6_250
+  # ancien damier (photos de data/stereo/) :
+  # type: chessboard
   # cols: 9
   # rows: 6
-  # square_size: 0.028
-  # marker_size: 0.021
-  # dictionary: DICT_5X5_100
+  # square_size: 0.0249

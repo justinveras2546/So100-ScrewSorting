@@ -1,13 +1,15 @@
-# Bras SO-100 (LeRobot, servos Feetech STS3215)
-port: /dev/ttyACM0       # TODO: port série (lerobot-find-port)
+# Bras SO-101 (LeRobot, servos Feetech STS3215)
+port: /dev/ttyACM0       # vu par lerobot-find-port (seul ACM branché)
 id: so100_follower_1     # identifiant de calibration LeRobot
 max_relative_target: 20.0  # deg, bridage LeRobot par commande (null pour désactiver)
 
 kinematics:
   urdf: urdf/so100.urdf
-  base_link: Base          # TODO: vérifier dans le URDF
-  last_joint: Wrist_Roll   # TODO: vérifier dans le URDF
-  # moteur LeRobot -> joint URDF (TODO: vérifier les noms)
+  # URDF SO-101 (export Onshape). ATTENTION : l'origine du lien "base" n'est pas sur l'axe
+  # du robot : l'axe shoulder_pan est en (x, y) = (-0.124, -0.168) m dans ce repère.
+  base_link: base
+  last_joint: Wrist_Roll
+  # moteur LeRobot -> joint URDF (noms vérifiés dans le URDF)
   joints:
     shoulder_pan: Rotation
     shoulder_lift: Pitch
@@ -15,15 +17,23 @@ kinematics:
     wrist_flex: Wrist_Pitch
     wrist_roll: Wrist_Roll
   # q_urdf = sign * (q_driver - offset). LeRobot (use_degrees) met 0° au milieu de la
-  # plage calibrée, pas au zéro URDF. TODO: mesurer offset en plaçant le bras dans
-  # la pose zéro du URDF et en lisant les angles (scripts/teleop_check_fk.py).
-  offsets_deg: {shoulder_pan: 0.0, shoulder_lift: 0.0, elbow_flex: 0.0, wrist_flex: 0.0, wrist_roll: 0.0}
+  # plage calibrée ; dans ce URDF le milieu des plages est vers 180°, d'où offset = -milieu
+  # (sign = 1). Valeurs de départ, À VÉRIFIER sur le robot avec scripts/teleop_check_fk.py :
+  # bouger un seul joint dans le sens positif et contrôler que le TCP bouge dans le bon sens,
+  # sinon mettre sign = -1 (et offset = +milieu).
+  # wrist_roll : calibré mors mobile en BAS (une cale empêche le mors en haut), soit 180 deg
+  # de la pose milieu du URDF -> offset -2.8 et butées du URDF élargies à +-180 deg.
+  # Mesurés le 2026-11-21 en pose A (bras vertical, avant-bras et pince horizontaux, mors
+  # mobile en bas) après recalibration LeRobot : offset = valeur théorique + angle lu
+  # (lu : pan 17.27, lift 4.35, elbow -0.26, flex 0.66, roll 5.41).
+  offsets_deg: {shoulder_pan: -162.63, shoulder_lift: -175.65, elbow_flex: -175.26, wrist_flex: -179.34, wrist_roll: 2.61}
   signs: {shoulder_pan: 1, shoulder_lift: 1, elbow_flex: 1, wrist_flex: 1, wrist_roll: 1}
-  # Translation du dernier lien vers le centre de saisie (TCP), en m. TODO: mesurer.
-  tcp_offset: [0.0, 0.0, 0.0]
-  # Axe du repère TCP qui doit pointer vers le bas pour une approche verticale
-  # ("X", "Y", "Z", "-X", ...). TODO: vérifier avec teleop_check_fk.py
-  approach_axis: "Z"
+  # TCP = repère "gripperframe" du URDF (bout des mors d'origine), dans le repère du lien
+  # gripper. À allonger si des embouts sont montés sur les mors.
+  tcp_offset: [-0.0079, -0.000218, -0.0981]
+  # Les mors sont dans la direction -Z du repère pince : c'est cet axe qui doit pointer
+  # vers le bas pour une approche verticale.
+  approach_axis: "-Z"
 
 gripper:
   open: 60.0     # plage LeRobot 0..100
@@ -33,15 +43,31 @@ gripper:
 motion:
   max_speed_deg_s: 45.0
   rate_hz: 30.0
+  # Les servos s'arrêtent avant la consigne sous le poids du bras (mesuré le 2026-11-21 avec
+  # touch : TCP 12-16 mm sous la cible). Après chaque mouvement, la consigne est corrigée de
+  # l'écart lu jusqu'à tol_deg. iterations: 0 désactive.
+  settle_correction:
+    iterations: 8    # 4 ne suffisaient pas : épaule encore à ~2° de la cible (touch du 21/11 soir)
+    tol_deg: 0.3
+    max_deg: 8.0     # correction totale max par joint : ne pas pousser un bras bloqué
+    wait_s: 0.4
 
 workspace:
-  z_min: 0.01            # m, hauteur TCP minimale (repère base)
-  r_max: 0.40            # m, portée horizontale max
+  z_min: 0.06            # m, hauteur TCP minimale (repère base) : table + 10 mm, prudent tant que
+                         #    l'erreur de la chaîne est ~1 cm (à abaisser pour saisir les vis)
+  r_max: 0.40            # m, portée horizontale max, mesurée depuis r_center
+  r_center: [-0.124, -0.168]  # m, axe de shoulder_pan dans le repère base du URDF
   approach_height: 0.05  # m, pré-approche au-dessus de l'objet
   grasp_z_offset: 0.0    # m, décalage vertical au moment de la saisie
 
 # Plan de table de repli si l'estimation RANSAC n'est pas disponible : z = table_z (repère base)
-table_z: 0.0             # TODO: mesurer
+table_z: 0.050           # mesuré le 2026-11-21 : bout des doigts posé sur la table -> z FK = 50 mm
+
+# Correction constante (repère base, mm) à ajouter à toute position estimée par la caméra
+# avant d'y envoyer la pince. Mesurée au toucher le 2026-11-21 avec la calibration main-oeil
+# Daniilidis (session 20261121_210217) : la pince arrivait ~11 mm à droite (-y) et ~8,5 mm trop
+# bas, sur 3 essais. À remesurer si la calibration main-oeil ou les offsets changent.
+vision_offset_mm: [0.0, 11.0, 8.5]
 
 # Poses de scan : angles (deg, unités driver) pour shoulder_pan, shoulder_lift,
 # elbow_flex, wrist_flex, wrist_roll. TODO: relever en téléopération.

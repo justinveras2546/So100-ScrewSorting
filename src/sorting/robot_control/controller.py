@@ -35,9 +35,18 @@ class RobotController:
         motion = cfg.get("motion", {})
         self.max_speed = float(motion.get("max_speed_deg_s", 45.0))
         self.rate_hz = float(motion.get("rate_hz", 30.0))
+        # Correction de l'erreur statique des servos (gain faible + poids du bras) : après le
+        # mouvement, la consigne est décalée de l'écart mesuré jusqu'à atteindre la cible.
+        corr = motion.get("settle_correction", {}) or {}
+        self.corr_iters = int(corr.get("iterations", 0))
+        self.corr_tol = float(corr.get("tol_deg", 0.3))
+        self.corr_max = float(corr.get("max_deg", 5.0))
+        self.corr_wait = float(corr.get("wait_s", 0.3))
         ws = cfg.get("workspace", {})
         self.z_min = float(ws.get("z_min", 0.01))
         self.r_max = float(ws.get("r_max", 0.40))
+        # centre de la portée = axe de shoulder_pan dans le repère base (pas forcément l'origine)
+        self.r_center = np.asarray(ws.get("r_center", (0.0, 0.0)), dtype=float)
         self.approach_height = float(ws.get("approach_height", 0.05))
         self.grasp_z_offset = float(ws.get("grasp_z_offset", 0.0))
         grip = cfg.get("gripper", {})
@@ -51,8 +60,9 @@ class RobotController:
         x, y, z = T[:3, 3]
         if z < self.z_min - 1e-9:
             raise SafetyError(f"z={z:.3f} m < z_min={self.z_min:.3f} m")
-        if np.hypot(x, y) > self.r_max:
-            raise SafetyError(f"portée {np.hypot(x, y):.3f} m > r_max={self.r_max:.3f} m")
+        r = float(np.hypot(x - self.r_center[0], y - self.r_center[1]))
+        if r > self.r_max:
+            raise SafetyError(f"portée {r:.3f} m > r_max={self.r_max:.3f} m")
 
     def check_joints(self, q_arm) -> None:
         """Vérifie, via la FK, qu'une configuration articulaire est dans le workspace."""
@@ -101,6 +111,27 @@ class RobotController:
                 self.check_joints(step.arm())
             self.driver.write_joints(step)
             self.sleep(dt)
+        if has_arm and self.corr_iters > 0:
+            self._settle_correct(target)
+
+    def _settle_correct(self, target: JointState) -> np.ndarray:
+        """Boucle « intégrale » logicielle : consigne = cible + somme des écarts mesurés.
+
+        La correction totale est bornée à ±corr_max (un bras bloqué par un obstacle ne doit pas
+        être poussé davantage). Renvoie l'écart final (deg) cible - mesuré, ordre ARM_JOINTS.
+        """
+        goal = target.arm()
+        offset = np.zeros(len(ARM_JOINTS))
+        err = goal - self.current().arm()
+        for _ in range(self.corr_iters):
+            self.sleep(self.corr_wait)
+            err = goal - self.current().arm()
+            if np.max(np.abs(err)) <= self.corr_tol:
+                break
+            offset = np.clip(offset + err, -self.corr_max, self.corr_max)
+            self.driver.write_joints(JointState(dict(zip(ARM_JOINTS, map(float, goal + offset)))))
+        log.debug("correction statique : écart final %s deg", np.round(err, 2))
+        return err
 
     def move_to_pose(self, T_base_gripper: np.ndarray, speed_deg_s: float | None = None) -> np.ndarray:
         """IK puis mouvement articulaire. Renvoie les angles bras atteints."""

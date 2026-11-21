@@ -184,14 +184,22 @@ def board_pose(view: View, K, D, model: str) -> tuple[np.ndarray, float]:
 
     PnP sur les points normalisés (K = I, sans distorsion) : marche pour les deux modèles.
     """
+    if len(view.img_pts) < 4:
+        return np.eye(4), float("inf")
     norm = undistort_points(view.img_pts, K, D, model)
-    flag = cv2.SOLVEPNP_IPPE if len(norm) >= 4 else cv2.SOLVEPNP_ITERATIVE
+    flag = cv2.SOLVEPNP_IPPE
     ok, rvec, tvec = cv2.solvePnP(view.obj_pts, norm, np.eye(3), None, flags=flag)
     if not ok:
         raise RuntimeError(f"solvePnP a échoué sur {view.name}")
     rvec, tvec = cv2.solvePnPRefineLM(view.obj_pts, norm, np.eye(3), None, rvec, tvec)
     err = project_points(view.obj_pts, rvec, tvec, K, D, model) - view.img_pts
-    return rvec_tvec_to_T(rvec, tvec), float(np.sqrt(np.mean(np.sum(err ** 2, axis=1))))
+    rms = float(np.sqrt(np.mean(np.sum(err ** 2, axis=1))))
+    # Mire partiellement visible : coins presque alignés -> pose indéterminée (NaN, ou
+    # mire « derrière » la caméra). Erreur infinie pour que l'appelant ignore la vue.
+    sv = np.linalg.svd(view.obj_pts[:, :2] - view.obj_pts[:, :2].mean(axis=0), compute_uv=False)
+    if not (np.isfinite(rms) and np.all(np.isfinite(tvec)) and tvec[2] > 0 and sv[1] > 0.1 * sv[0]):
+        rms = float("inf")
+    return rvec_tvec_to_T(rvec, tvec), rms
 
 
 # ======================================================================
@@ -465,13 +473,18 @@ def stereo_calibrate(pairs: list[tuple[View, View]], left: MonoCalib, right: Mon
     model, size = left.model, left.size
     K1, D1, K2, D2 = left.K, left.D, right.K, right.D
     if model == "fisheye":
-        obj = [l.obj_pts.reshape(1, -1, 3).astype(np.float64) for l, _ in pairs]
-        p1 = [l.img_pts.reshape(1, -1, 2).astype(np.float64) for l, _ in pairs]
-        p2 = [r.img_pts.reshape(1, -1, 2).astype(np.float64) for _, r in pairs]
-        crit = (cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, 200, 1e-9)
-        res = cv2.fisheye.stereoCalibrate(obj, p1, p2, K1.copy(), D1.copy(), K2.copy(), D2.copy(), size,
-                                          flags=cv2.fisheye.CALIB_FIX_INTRINSIC, criteria=crit)
-        rms, R, T = res[0], res[5], res[6]
+        # cv2.fisheye.stereoCalibrate exige le même nombre de coins dans toutes les vues
+        # (faux avec une ChArUco partiellement visible). Intrinsèques figés : on passe en
+        # coordonnées normalisées (distorsion retirée) et on résout R, T avec le modèle
+        # sténopé sans distorsion, qui accepte des vues de tailles différentes.
+        obj = [l.obj_pts.astype(np.float32) for l, _ in pairs]
+        p1 = [undistort_points(l.img_pts, K1, D1, model).reshape(-1, 1, 2).astype(np.float32) for l, _ in pairs]
+        p2 = [undistort_points(r.img_pts, K2, D2, model).reshape(-1, 1, 2).astype(np.float32) for _, r in pairs]
+        I3, D0 = np.eye(3), np.zeros(5)
+        crit = (cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, 200, 1e-12)
+        rms_n, _, _, _, _, R, T, _, _ = cv2.stereoCalibrate(obj, p1, p2, I3, D0, I3.copy(), D0.copy(), size,
+                                                            criteria=crit, flags=cv2.CALIB_FIX_INTRINSIC)
+        rms = rms_n * float(np.mean([K1[0, 0], K1[1, 1], K2[0, 0], K2[1, 1]]))  # -> pixels (approx.)
         # balance (0..1) joue le rôle de alpha pour le fisheye
         R1, R2, P1, P2, Q = cv2.fisheye.stereoRectify(K1, D1, K2, D2, size, R, T, cv2.CALIB_ZERO_DISPARITY,
                                                       newImageSize=size, balance=alpha, fov_scale=1.0)
@@ -617,3 +630,51 @@ def motion_diversity(T_bg: list[np.ndarray]) -> dict:
         s = np.linalg.svd(A, compute_uv=False)
         spread = float(s[1] / s[0])
     return {"max_angle_deg": max_ang, "axis_spread": spread}
+
+
+# ======================================================================
+# Calibration cinématique + main-oeil (ajustement de faisceaux)
+# ======================================================================
+def refine_hand_eye_kinematics(fk, q_list: list[np.ndarray], views: list[View], K, D, model: str,
+                               X0: np.ndarray, T_bb0: np.ndarray, joints: tuple[int, ...] = (1, 2, 3),
+                               prior_deg: float = 5.0) -> dict:
+    """Ajuste ensemble T_gripper_cam (X), la pose fixe de la mire T_base_board et des corrections
+    d'offset dq (deg driver) sur les joints `joints`, en minimisant l'erreur de reprojection des
+    coins de la mire à travers toute la chaîne FK(q + dq) · X · T_cam_board (Pradeep et al. 2014).
+
+    fk : q (5 angles driver, deg) -> T_base_gripper. joints=() : X et la mire seuls (sans offsets).
+    shoulder_pan (0) et wrist_roll (4) ne sont pas identifiables séparément : leurs offsets se
+    confondent avec la rotation du repère base et celle de la caméra autour de la pince.
+    Un a priori dq ~ N(0, prior_deg) évite les dérives quand les données sont peu informatives.
+    """
+    from scipy.optimize import least_squares
+
+    joints = tuple(joints)
+
+    def unpack(x):
+        X = rvec_tvec_to_T(x[0:3], x[3:6])
+        T_bb = rvec_tvec_to_T(x[6:9], x[9:12])
+        dq = np.zeros(5)
+        dq[list(joints)] = x[12:]
+        return X, T_bb, dq
+
+    def view_residuals(X, T_bb, dq, q, v):
+        T_cb = invert_T(fk(q + dq) @ X) @ T_bb
+        rvec = cv2.Rodrigues(np.ascontiguousarray(T_cb[:3, :3]))[0]
+        return (project_points(v.obj_pts, rvec, T_cb[:3, 3], K, D, model) - v.img_pts).ravel()
+
+    def residuals(x):
+        X, T_bb, dq = unpack(x)
+        r = [view_residuals(X, T_bb, dq, q, v) for q, v in zip(q_list, views)]
+        r.append(x[12:] / prior_deg)  # a priori : ~1 px pour prior_deg d'écart
+        return np.concatenate(r)
+
+    x0 = np.concatenate([cv2.Rodrigues(np.ascontiguousarray(X0[:3, :3]))[0].ravel(), X0[:3, 3],
+                         cv2.Rodrigues(np.ascontiguousarray(T_bb0[:3, :3]))[0].ravel(), T_bb0[:3, 3],
+                         np.zeros(len(joints))])
+    sol = least_squares(residuals, x0, method="trf", x_scale="jac", max_nfev=2000)
+    X, T_bb, dq = unpack(sol.x)
+    per_view = np.array([np.sqrt(np.mean(view_residuals(X, T_bb, dq, q, v).reshape(-1, 2) ** 2 * 2))
+                         for q, v in zip(q_list, views)])
+    return {"X": X, "T_base_board": T_bb, "dq": dq, "per_view_px": per_view,
+            "rms_px": float(np.sqrt(np.mean(per_view ** 2))), "success": bool(sol.success)}
