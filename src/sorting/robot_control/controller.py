@@ -140,9 +140,20 @@ class RobotController:
         self.move_to_joints(JointState.from_arm(q), speed_deg_s)
         return q
 
-    def set_gripper(self, value: float) -> None:
-        self.driver.write_joints(JointState({GRIPPER: float(value)}))
-        self.sleep(self.grip_wait)
+    def set_gripper(self, value: float, tol: float = 2.0, max_writes: int = 6) -> None:
+        """Consigne de pince, répétée jusqu'à l'atteindre : LeRobot borne chaque commande à
+        max_relative_target, et une pièce saisie bloque les mors (on s'arrête quand ils ne bougent plus)."""
+        step = float(self.cfg.get("max_relative_target") or 1e9) * 0.95  # sous la bride LeRobot
+        last = None
+        g = self.current().gripper
+        for _ in range(max_writes + int(100 // step)):
+            cmd = value if g is None else g + float(np.clip(value - g, -step, step))
+            self.driver.write_joints(JointState({GRIPPER: float(cmd)}))
+            self.sleep(self.grip_wait if cmd == value else self.grip_wait / 3)
+            g = self.current().gripper
+            if g is None or abs(g - value) <= tol or (cmd == value and last is not None and abs(g - last) < 0.5):
+                break
+            last = g
 
     def open_gripper(self) -> None:
         self.set_gripper(self.grip_open)

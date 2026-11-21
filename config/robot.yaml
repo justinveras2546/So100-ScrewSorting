@@ -37,8 +37,16 @@ kinematics:
 
 gripper:
   open: 60.0     # plage LeRobot 0..100
-  closed: 5.0    # TODO: ajuster selon les objets
+  pick_open: 30.0  # ouverture avant de descendre sur une vis : juste assez pour la tige ; à 60, le mors
+                   #   mobile balaie un grand arc en se fermant, touche la table et soulève le bras
+  closed: 0.0    # fermeture à fond : l'écart à la consigne quand la vis bloque les mors fait la force
   wait_s: 0.6
+  # Limites du moteur de la pince (registres Feetech), LeRobot impose 500 / 250 / 25 contre
+  # l'échauffement : vis lâchée au premier essai (21/11). Relevées pour des prises courtes ;
+  # ne pas laisser la pince serrée longtemps (le moteur chauffe).
+  max_torque: 800          # /1000 du couple max (LeRobot : 500)
+  protection_current: 400  # x 6,5 mA (LeRobot : 250)
+  overload_torque: 60      # % du couple gardé en surcharge (LeRobot : 25)
 
 motion:
   max_speed_deg_s: 45.0
@@ -53,21 +61,38 @@ motion:
     wait_s: 0.4
 
 workspace:
-  z_min: 0.06            # m, hauteur TCP minimale (repère base) : table + 10 mm, prudent tant que
-                         #    l'erreur de la chaîne est ~1 cm (à abaisser pour saisir les vis)
+  z_min: 0.042           # m, hauteur TCP minimale (repère base) : table (41 mm) + 1 mm. pick_screw.py
+                         #    utilise en plus la table mesurée par la stéréo à chaque prise (+ 1 mm)
   r_max: 0.40            # m, portée horizontale max, mesurée depuis r_center
   r_center: [-0.124, -0.168]  # m, axe de shoulder_pan dans le repère base du URDF
   approach_height: 0.05  # m, pré-approche au-dessus de l'objet
   grasp_z_offset: 0.0    # m, décalage vertical au moment de la saisie
 
 # Plan de table de repli si l'estimation RANSAC n'est pas disponible : z = table_z (repère base)
-table_z: 0.050           # mesuré le 2026-11-21 : bout des doigts posé sur la table -> z FK = 50 mm
+table_z: 0.041           # table vue par la stéréo avec vision_offset z = 1 mm (45 mm avec l'ancien z = 5 mm) ;
+                         # l'ancienne valeur 50 mm (bout des doigts posé sur la table, FK) bloquait la saisie 4 mm trop haut
 
 # Correction constante (repère base, mm) à ajouter à toute position estimée par la caméra
-# avant d'y envoyer la pince. Mesurée au toucher le 2026-11-21 avec la calibration main-oeil
-# Daniilidis (session 20261121_210217) : la pince arrivait ~11 mm à droite (-y) et ~8,5 mm trop
-# bas, sur 3 essais. À remesurer si la calibration main-oeil ou les offsets changent.
-vision_offset_mm: [0.0, 11.0, 8.5]
+# avant d'y envoyer la pince. Mesurée au toucher le 2026-11-21 (23:00), après correction de
+# l'inversion gauche/droite des caméras et recalcul de la main-oeil (Daniilidis, session
+# 20261121_210217_lr) : pince 5-7 mm à droite (-y) et 5 mm trop bas, sur 2 essais (coins 10 et
+# 23). x : +3 mm d'après les essais pick_screw --dry-run du 21/11 (-3 mm la plaçait trop en arrière) ;
+# y : 6 mm (essai à 1 mm : pince 5 mm trop à droite, prise du 21/11 23:36).
+# z : 5 -> 1 mm, saisie 4 mm trop haute (prises du 21/11 23:34 et 23:40, table vue à 45 mm).
+# Provisoire : à affiner avec les journaux de pick_screw.py. À remesurer si la calibration
+# main-oeil ou les offsets changent.
+vision_offset_mm: [3.0, 6.0, 1.0]
+
+# Pose de repos (bras replié, stable sans couple) : pick_screw.py y revient à la fin.
+# Relevée le 2026-11-21 sur les moteurs (deg driver).
+rest_pose: [18.9, -99.8, 90.6, 76.1, 100.3]
+
+# Pose d'observation automatique de pick_screw.py : la caméra gauche vise ce point de la table
+# (repère base, m ; z = table_z) depuis `distance`. Défaut : 18 cm devant l'axe de shoulder_pan.
+observation:
+  target_xy: [0.056, -0.168]
+  distance: 0.26
+  q_hint: [20.0, -40.0, 0.0, 95.0, 95.0]  # posture de référence (deg) : la pose calculée en reste proche
 
 # Poses de scan : angles (deg, unités driver) pour shoulder_pan, shoulder_lift,
 # elbow_flex, wrist_flex, wrist_roll. TODO: relever en téléopération.

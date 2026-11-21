@@ -3,8 +3,10 @@
 # Linux : les deux U20CAM ont le même numéro de série (SN0001), donc /dev/v4l/by-id ne
 # distingue pas les deux caméras. On utilise by-path (= port USB physique) : ne pas
 # changer les câbles de port. Actuellement : 4.3 -> /dev/video2, 4.4 -> /dev/video4.
-left: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.4:1.0-video-index0   # /dev/video4
-right: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.3:1.0-video-index0  # /dev/video2
+# 2026-11-21 : câbles échangés sur le hub lors d'un rebranchement (vers 00:18) -> gauche/droite
+# inversées dans les sessions du 21/11. Contrôle : x_gauche - x_droite > 0 sur une paire.
+left: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.3:1.0-video-index0   # /dev/video2
+right: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.4:1.0-video-index0  # /dev/video4
 width: 1920      # la calibration n'est valable QUE dans cette résolution
 height: 1080
 fps: 30

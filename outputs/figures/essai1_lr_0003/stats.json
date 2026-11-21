@@ -1,0 +1,25 @@
+{
+  "sift_matches": 33,
+  "sift_dy_median_px": -0.5805511474609375,
+  "sift_abs_dy_p90_px": 1.44000244140625,
+  "sift_disparity_median_px": 278.23728942871094,
+  "sift_depth_median_mm": 203.0168827823518,
+  "disparity_valid_fraction": 0.5942997685185185,
+  "table_distance_mm": 209.63554042013047,
+  "table_inliers": 0.9165410242692476,
+  "length_mm": 44.64058545011329,
+  "shank_mm": 5.567867490596507,
+  "head_mm": 9.66111410817255,
+  "depth_plane_mm": 198.9447447950095,
+  "depth_stereo_mm": 198.89742136001587,
+  "truth_mm": {
+    "length": 44.0,
+    "shank": 5.7,
+    "head": 9.77
+  },
+  "error_mm": {
+    "length": 0.6405854501132922,
+    "shank": -0.13213250940349308,
+    "head": -0.10888589182745001
+  }
+}
