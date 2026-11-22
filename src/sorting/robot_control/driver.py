@@ -14,6 +14,7 @@ Hypothèses vérifiées sur lerobot 0.6.1 (lerobot/robots/so_follower/) :
 from __future__ import annotations
 
 import logging
+import time
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -78,16 +79,23 @@ class FakeDriver(Driver):
 class LeRobotDriver(Driver):
     """Driver réel via lerobot (SOFollower, type so100_follower, use_degrees=True)."""
 
-    def __init__(self, port: str, robot_id: str = "so100_follower", max_relative_target: float | None = None, calibrate: bool = True):
+    def __init__(self, port: str, robot_id: str = "so100_follower", max_relative_target: float | None = None,
+                 calibrate: bool = True, gripper_limits: dict[str, int] | None = None):
         self.port = port
         self.robot_id = robot_id
         self.max_relative_target = max_relative_target
         self.calibrate = calibrate
+        self.gripper_limits = gripper_limits or {}  # registres Feetech de la pince, remplace les valeurs LeRobot
+        self.connect_retries = 3
         self._robot: Any = None
 
     @classmethod
     def from_config(cls, cfg: dict[str, Any]) -> "LeRobotDriver":
-        return cls(cfg["port"], cfg.get("id", "so100_follower"), cfg.get("max_relative_target"))
+        grip = cfg.get("gripper", {})
+        limits = {reg: int(grip[key]) for key, reg in (("max_torque", "Max_Torque_Limit"),
+                                                       ("protection_current", "Protection_Current"),
+                                                       ("overload_torque", "Overload_Torque")) if key in grip}
+        return cls(cfg["port"], cfg.get("id", "so100_follower"), cfg.get("max_relative_target"), gripper_limits=limits)
 
     def connect(self) -> None:
         try:
@@ -100,8 +108,32 @@ class LeRobotDriver(Driver):
             use_degrees=True,
             max_relative_target=self.max_relative_target,
         )
-        self._robot = SOFollower(config)
-        self._robot.connect(calibrate=self.calibrate)
+        # Le bus Feetech renvoie parfois un paquet perdu ou corrompu (faux contact, chute de
+        # tension) pendant la configuration : on retente quelques fois avant d'abandonner.
+        for attempt in range(1, self.connect_retries + 1):
+            self._robot = SOFollower(config)
+            try:
+                self._robot.connect(calibrate=self.calibrate)
+                break
+            except ConnectionError as e:
+                try:
+                    self._robot.bus.disconnect(disable_torque=False)
+                except Exception:  # port déjà fermé ou bus dans un état incohérent
+                    pass
+                if attempt == self.connect_retries:
+                    raise
+                log.warning("Connexion au bras : %s (essai %d/%d), nouvel essai", e, attempt, self.connect_retries)
+                print(f"Connexion au bras : erreur de communication (essai {attempt}/{self.connect_retries}), nouvel essai...")
+                time.sleep(0.5)
+        if self.gripper_limits:
+            # LeRobot bride la pince (couple 50 %, 25 % en surcharge) contre l'échauffement : trop
+            # faible pour serrer une vis inox. Seul le moteur de la pince est désactivé le temps
+            # d'écrire ses registres (EEPROM), le reste du bras garde son couple.
+            bus = self._robot.bus
+            with bus.torque_disabled("gripper"):
+                for reg, value in self.gripper_limits.items():
+                    bus.write(reg, "gripper", value)
+            log.info("Pince : %s", self.gripper_limits)
         log.info("Bras connecté sur %s", self.port)
 
     def disconnect(self) -> None:

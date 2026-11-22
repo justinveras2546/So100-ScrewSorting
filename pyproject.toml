@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "so100-sorting"
+version = "0.1.0"
+description = "Tri de boulons M6 par vision stéréo avec un bras SO-100 (INF573)"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    # Borné à <4.14 pour rester compatible avec la contrainte opencv de lerobot 0.6.x
+    "opencv-contrib-python>=4.9,<4.14",
+    "ikpy>=4.3",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+robot = ["lerobot[feetech]>=0.6,<0.7"]
+yolo = ["ultralytics>=8.3"]
+dev = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

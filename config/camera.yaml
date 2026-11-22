@@ -1,16 +1,48 @@
-# Caméra eye-in-hand
-# Chemin stable (ne change pas au rebranchement) ; ou un entier N pour /dev/videoN.
-# Lister : ls -l /dev/v4l/by-id/  (prendre le nœud "index0", "index1" = métadonnées)
-index: /dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0
-width: 1280
-height: 720
+# Stéréo eye-in-hand : 2 x InnoMaker U20CAM-1080P, axes parallèles, base 50 mm.
+# Index OpenCV (Windows : 1 = webcam intégrée du PC) ou chemin stable sous Linux.
+# Linux : les deux U20CAM ont le même numéro de série (SN0001), donc /dev/v4l/by-id ne
+# distingue pas les deux caméras. On utilise by-path (= port USB physique) : ne pas
+# changer les câbles de port. Actuellement : 4.3 -> /dev/video2, 4.4 -> /dev/video4.
+# 2026-11-21 : câbles échangés sur le hub lors d'un rebranchement (vers 00:18) -> gauche/droite
+# inversées dans les sessions du 21/11. Contrôle : x_gauche - x_droite > 0 sur une paire.
+left: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.3:1.0-video-index0   # /dev/video2
+right: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.4:1.0-video-index0  # /dev/video4
+width: 1920      # la calibration n'est valable QUE dans cette résolution
+height: 1080
 fps: 30
-fourcc: MJPG      # YUYV plafonne à ~3 i/s en 1080p sur USB 2
-intrinsics: config/calib/intrinsics.npz   # K, dist (scripts/calibrate_intrinsics.py)
-hand_eye: config/calib/hand_eye.npz       # T_gripper_cam (scripts/calibrate_hand_eye.py)
+fourcc: MJPG     # obligatoire pour deux flux 1080p sur l'USB 2
 
-# Mire de calibration (damier) : coins intérieurs et taille d'une case
+# Réglages du pilote (null = laisser en automatique). Pour le dataset YOLO avant/après
+# il faut des valeurs FIXES (guidelines §6). Les valeurs dépendent du backend :
+# DirectShow (Windows) : auto_exposure 0.25 = manuel, exposure en log2(s) ex. -6.
+# V4L2 (Linux)         : auto_exposure 1 = manuel, exposure en 100 µs ex. 150.
+controls:
+  auto_exposure: null
+  exposure: null
+  auto_wb: null
+  wb_temperature: null
+
+# Modèle optique : "fisheye" pour les objectifs grand-angle d'origine (~130°),
+# "pinhole" pour les M12 6 mm.
+model: fisheye
+
+# Fichier unique chargé au démarrage (intrinsèques, stéréo, rectification, main-oeil)
+calibration: config/calib/calibration.npz
+intrinsics_left: config/calib/intrinsics_left.npz
+intrinsics_right: config/calib/intrinsics_right.npz
+
+# Mire de calibration (tailles en m, à MESURER au pied à coulisse).
+#   chessboard : cols x rows = coins INTÉRIEURS (damier 10 x 7 cases -> 9 x 6)
+#   charuco    : cols x rows = nombre de CASES (scripts/make_charuco.py)
 board:
-  cols: 9
-  rows: 6
-  square_size: 0.025   # m — TODO: mesurer la mire imprimée
+  type: charuco        # mire d'exemple OpenCV (docs.opencv.org/4.13.0/charucoboard.png)
+  cols: 5
+  rows: 7
+  square_size: 0.0328  # mesuré au pied à coulisse : 32,8 mm
+  marker_size: 0.0164  # rapport 0,5 de la mire OpenCV -> À MESURER pour confirmer
+  dictionary: DICT_6X6_250
+  # ancien damier (photos de data/stereo/) :
+  # type: chessboard
+  # cols: 9
+  # rows: 6
+  # square_size: 0.0249
