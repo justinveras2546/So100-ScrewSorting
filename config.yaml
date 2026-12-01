@@ -1,0 +1,182 @@
+# Configuration unique du projet. Chaque script lit ce fichier ; ses options --xxx
+# remplacent les valeurs ci-dessous pour un lancement.
+
+# ----------------------------------------------------------------------------------------
+# Caméras
+# ----------------------------------------------------------------------------------------
+# Stéréo eye-in-hand : 2 x InnoMaker U20CAM-1080P, axes parallèles, base 50 mm.
+# Index OpenCV (Windows : 1 = webcam intégrée du PC) ou chemin stable sous Linux.
+# Linux : les deux U20CAM ont le même numéro de série (SN0001), donc /dev/v4l/by-id ne
+# distingue pas les deux caméras. On utilise by-path (= port USB physique) : ne pas
+# changer les câbles de port. Actuellement : 4.3 -> /dev/video2, 4.4 -> /dev/video4.
+# 2026-11-21 : câbles échangés sur le hub lors d'un rebranchement (vers 00:18) -> gauche/droite
+# inversées dans les sessions du 21/11. Contrôle : x_gauche - x_droite > 0 sur une paire.
+camera:
+  left: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.3:1.0-video-index0   # /dev/video2
+  right: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.4:1.0-video-index0  # /dev/video4
+  width: 1920      # la calibration n'est valable QUE dans cette résolution
+  height: 1080
+  fps: 30
+  fourcc: MJPG     # obligatoire pour deux flux 1080p sur l'USB 2
+
+  # Réglages du pilote (null = laisser en automatique). Pour le dataset YOLO avant/après
+  # il faut des valeurs FIXES (guidelines §6). Les valeurs dépendent du backend :
+  # DirectShow (Windows) : auto_exposure 0.25 = manuel, exposure en log2(s) ex. -6.
+  # V4L2 (Linux)         : auto_exposure 1 = manuel, exposure en 100 µs ex. 150.
+  controls:
+    auto_exposure: null
+    exposure: null
+    auto_wb: null
+    wb_temperature: null
+
+  # Modèle optique (lib/calib.py, MODELS) : "fisheye" pour les objectifs grand-angle
+  # d'origine (~130°), "pinhole" pour les M12 6 mm, "rational" = sténopé k1..k6.
+  model: fisheye
+
+# Fichiers produits par les scripts 2, 3 et 4
+calib:
+  intrinsics_left: calib/intrinsics_left.npz
+  intrinsics_right: calib/intrinsics_right.npz
+  stereo: calib/stereo.npz        # intrinsèques, stéréo, rectification
+  hand_eye: calib/hand_eye.npz    # T_gripper_camL (séparé : recalibrer la stéréo ne l'efface pas)
+
+# ----------------------------------------------------------------------------------------
+# Mire de calibration (lib/board.py, BOARDS). Tailles en m, à MESURER au pied à coulisse.
+#   chessboard : cols x rows = coins INTÉRIEURS (damier 10 x 7 cases -> 9 x 6)
+#   charuco    : cols x rows = nombre de CASES (0_make_board.py)
+# ----------------------------------------------------------------------------------------
+board:
+  type: charuco        # mire d'exemple OpenCV (docs.opencv.org/4.13.0/charucoboard.png)
+  cols: 5
+  rows: 7
+  square_size: 0.0328  # mesuré au pied à coulisse : 32,8 mm
+  marker_size: 0.0164  # rapport 0,5 de la mire OpenCV -> À MESURER pour confirmer
+  dictionary: DICT_6X6_250
+  # ancien damier (photos de data/stereo/) :
+  # type: chessboard
+  # cols: 9
+  # rows: 6
+  # square_size: 0.0249
+
+# ----------------------------------------------------------------------------------------
+# Vision (lib/segment.py SEGMENTERS, lib/stereo.py MATCHERS)
+# ----------------------------------------------------------------------------------------
+vision:
+  segment: yolo                          # yolo | classical
+  weights: outputs/YOLO/weights/best.pt  # poids YOLO-seg (yolo/train.py)
+  conf: 0.25
+  imgsz: 640
+  matcher: sgbm                          # appariement stéréo dense
+  z_min: 0.12                            # m, plage de profondeur attendue : règle la plage de disparité
+  z_max: 0.45
+  gripper_box: [0.6, 0.55, 1.0, 1.0]     # zone de la pince dans l'image gauche rectifiée (fractions x0 y0 x1 y1)
+
+# ----------------------------------------------------------------------------------------
+# Calibration main-oeil (lib/calib.py, HAND_EYE)
+# ----------------------------------------------------------------------------------------
+hand_eye:
+  method: all          # all = compare tsai, park, horaud, andreff, daniilidis et garde la plus cohérente
+
+# ----------------------------------------------------------------------------------------
+# Bras SO-101 (LeRobot, servos Feetech STS3215)
+# ----------------------------------------------------------------------------------------
+robot:
+  port: /dev/ttyACM0       # vu par lerobot-find-port (seul ACM branché)
+  id: so100_follower_1     # identifiant de calibration LeRobot
+  max_relative_target: 20.0  # deg, bridage LeRobot par commande (null pour désactiver)
+
+  kinematics:
+    urdf: urdf/so100.urdf
+    # URDF SO-101 (export Onshape). ATTENTION : l'origine du lien "base" n'est pas sur l'axe
+    # du robot : l'axe shoulder_pan est en (x, y) = (-0.124, -0.168) m dans ce repère.
+    base_link: base
+    last_joint: Wrist_Roll
+    # moteur LeRobot -> joint URDF (noms vérifiés dans le URDF)
+    joints:
+      shoulder_pan: Rotation
+      shoulder_lift: Pitch
+      elbow_flex: Elbow
+      wrist_flex: Wrist_Pitch
+      wrist_roll: Wrist_Roll
+    # q_urdf = sign * (q_driver - offset). LeRobot (use_degrees) met 0° au milieu de la
+    # plage calibrée ; dans ce URDF le milieu des plages est vers 180°, d'où offset = -milieu
+    # (sign = 1). Valeurs de départ, À VÉRIFIER sur le robot avec tools/check_fk.py :
+    # bouger un seul joint dans le sens positif et contrôler que le TCP bouge dans le bon sens,
+    # sinon mettre sign = -1 (et offset = +milieu).
+    # wrist_roll : calibré mors mobile en BAS (une cale empêche le mors en haut), soit 180 deg
+    # de la pose milieu du URDF -> offset -2.8 et butées du URDF élargies à +-180 deg.
+    # Mesurés le 2026-11-21 en pose A (bras vertical, avant-bras et pince horizontaux, mors
+    # mobile en bas) après recalibration LeRobot : offset = valeur théorique + angle lu
+    # (lu : pan 17.27, lift 4.35, elbow -0.26, flex 0.66, roll 5.41).
+    offsets_deg: {shoulder_pan: -162.63, shoulder_lift: -175.65, elbow_flex: -175.26, wrist_flex: -179.34, wrist_roll: 2.61}
+    signs: {shoulder_pan: 1, shoulder_lift: 1, elbow_flex: 1, wrist_flex: 1, wrist_roll: 1}
+    # TCP = repère "gripperframe" du URDF (bout des mors d'origine), dans le repère du lien
+    # gripper. À allonger si des embouts sont montés sur les mors.
+    tcp_offset: [-0.0079, -0.000218, -0.0981]
+    # Les mors sont dans la direction -Z du repère pince : c'est cet axe qui doit pointer
+    # vers le bas pour une approche verticale.
+    approach_axis: "-Z"
+
+  gripper:
+    open: 60.0     # plage LeRobot 0..100
+    pick_open: 30.0  # ouverture avant de descendre sur une vis : juste assez pour la tige ; à 60, le mors
+                     #   mobile balaie un grand arc en se fermant, touche la table et soulève le bras
+    closed: 0.0    # fermeture à fond : l'écart à la consigne quand la vis bloque les mors fait la force
+    wait_s: 0.6
+    # Limites du moteur de la pince (registres Feetech), LeRobot impose 500 / 250 / 25 contre
+    # l'échauffement : vis lâchée au premier essai (21/11). Relevées pour des prises courtes ;
+    # ne pas laisser la pince serrée longtemps (le moteur chauffe).
+    max_torque: 800          # /1000 du couple max (LeRobot : 500)
+    protection_current: 400  # x 6,5 mA (LeRobot : 250)
+    overload_torque: 60      # % du couple gardé en surcharge (LeRobot : 25)
+
+  motion:
+    max_speed_deg_s: 45.0
+    rate_hz: 30.0
+    # Les servos s'arrêtent avant la consigne sous le poids du bras (mesuré le 2026-11-21 avec
+    # touch : TCP 12-16 mm sous la cible). Après chaque mouvement, la consigne est corrigée de
+    # l'écart lu jusqu'à tol_deg. iterations: 0 désactive.
+    settle_correction:
+      iterations: 8    # 4 ne suffisaient pas : épaule encore à ~2° de la cible (touch du 21/11 soir)
+      tol_deg: 0.3
+      max_deg: 8.0     # correction totale max par joint : ne pas pousser un bras bloqué
+      wait_s: 0.4
+
+  workspace:
+    z_min: 0.042           # m, hauteur TCP minimale (repère base) : table (41 mm) + 1 mm. 6_pick.py
+                           #    utilise en plus la table mesurée par la stéréo à chaque prise (+ 1 mm)
+    r_max: 0.40            # m, portée horizontale max, mesurée depuis r_center
+    r_center: [-0.124, -0.168]  # m, axe de shoulder_pan dans le repère base du URDF
+
+  # Plan de table de repli si l'estimation RANSAC n'est pas disponible : z = table_z (repère base)
+  table_z: 0.041           # table vue par la stéréo avec vision_offset z = 1 mm (45 mm avec l'ancien z = 5 mm) ;
+                           # l'ancienne valeur 50 mm (bout des doigts posé sur la table, FK) bloquait la saisie 4 mm trop haut
+
+  # Correction constante (repère base, mm) à ajouter à toute position estimée par la caméra
+  # avant d'y envoyer la pince. Mesurée au toucher le 2026-11-21 (23:00), après correction de
+  # l'inversion gauche/droite des caméras et recalcul de la main-oeil (Daniilidis, session
+  # 20261121_210217_lr) : pince 5-7 mm à droite (-y) et 5 mm trop bas, sur 2 essais (coins 10 et
+  # 23). x : +3 mm d'après les essais pick_screw --dry-run du 21/11 (-3 mm la plaçait trop en arrière) ;
+  # y : 6 mm (essai à 1 mm : pince 5 mm trop à droite, prise du 21/11 23:36).
+  # z : 5 -> 1 mm, saisie 4 mm trop haute (prises du 21/11 23:34 et 23:40, table vue à 45 mm).
+  # Provisoire : à affiner avec les journaux de 6_pick.py. À remesurer si la calibration
+  # main-oeil ou les offsets changent.
+  vision_offset_mm: [3.0, 6.0, 1.0]
+
+  # Pose de repos (bras replié, stable sans couple) : 6_pick.py y revient à la fin.
+  # Relevée le 2026-11-21 sur les moteurs (deg driver).
+  rest_pose: [18.9, -99.8, 90.6, 76.1, 100.3]
+
+  # Pose d'observation automatique de 6_pick.py : la caméra gauche vise ce point de la table
+  # (repère base, m ; z = table_z) depuis `distance`. Défaut : 18 cm devant l'axe de shoulder_pan.
+  observation:
+    target_xy: [0.056, -0.168]
+    distance: 0.26
+    q_hint: [20.0, -40.0, 0.0, 95.0, 95.0]  # posture de référence (deg) : la pose calculée en reste proche
+
+  # Poses d'observation de 4_hand_eye.py touch --obs (angles driver en deg : shoulder_pan,
+  # shoulder_lift, elbow_flex, wrist_flex, wrist_roll). TODO: relever en téléopération.
+  scan_poses:
+    - [0.0, 0.0, 0.0, 0.0, 0.0]
+    - [20.0, 0.0, 0.0, 0.0, 0.0]
+    - [-20.0, 0.0, 0.0, 0.0, 0.0]

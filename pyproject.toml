@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "so100-sorting"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tri de boulons M6 par vision stéréo avec un bras SO-100 (INF573)"
 requires-python = ">=3.10"
 dependencies = [
@@ -12,6 +12,7 @@ dependencies = [
     # Borné à <4.14 pour rester compatible avec la contrainte opencv de lerobot 0.6.x
     "opencv-contrib-python>=4.9,<4.14",
     "ikpy>=4.3",
+    "scipy>=1.10",
     "pyyaml>=6.0",
 ]
 
@@ -20,5 +21,11 @@ robot = ["lerobot[feetech]>=0.6,<0.7"]
 yolo = ["ultralytics>=8.3"]
 dev = ["pytest>=7"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+# Rien à installer pour lancer les scripts : `pip install -e ".[robot,yolo,dev]"` sert
+# seulement à récupérer les dépendances.
+[tool.setuptools]
+packages = ["lib"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

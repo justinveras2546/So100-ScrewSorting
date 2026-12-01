@@ -1,23 +1,18 @@
 """Tests synthétiques de la calibration (sans matériel) : on génère des vues parfaites
 d'une mire avec une caméra connue, puis on vérifie qu'OpenCV retrouve les paramètres."""
 
-import sys
-from pathlib import Path
-
 import cv2
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from sorting.geometry.transforms import invert_T, make_T, rot_x, rot_y, rot_z  # noqa: E402
-from sorting.vision.calibration import (Board, View, board_pose, calibrate_hand_eye, calibrate_mono,  # noqa: E402
-                                        fix_chessboard_flips, hand_eye_consistency, project_points,
-                                        rectification_errors, stereo_calibrate, match_stereo_views)
+from lib import board, calib, files, kin
+from lib.calib import (board_pose, calibrate_hand_eye, calibrate_mono, fix_chessboard_flips, hand_eye_consistency,
+                       match_stereo_views, project_points, rectification_errors, stereo_calibrate)
+from lib.geom import invert_T, make_T, rot_x, rot_y, rot_z
 
 SIZE = (1920, 1080)
 K = np.array([[1250.0, 0, 960], [0, 1250, 540], [0, 0, 1]])
-BOARD = Board(cols=9, rows=6, square_size=0.025)
+BOARD = {"type": "chessboard", "cols": 9, "rows": 6, "square_size": 0.025}
 
 
 def _random_cam_poses(rng, n):
@@ -27,17 +22,17 @@ def _random_cam_poses(rng, n):
         R = rot_x(rng.uniform(-35, 35)) @ rot_y(rng.uniform(-35, 35)) @ rot_z(rng.uniform(-30, 30))
         t = np.array([rng.uniform(-0.08, 0.0), rng.uniform(-0.06, 0.0), rng.uniform(0.25, 0.40)])
         T = make_T(R, t)
-        pts = project_points(BOARD.object_points(), cv2.Rodrigues(R)[0], t, K, np.zeros(5), "pinhole")
+        pts = project_points(board.object_points(BOARD), cv2.Rodrigues(R)[0], t, K, np.zeros(5), "pinhole")
         if (pts > 20).all() and (pts[:, 0] < SIZE[0] - 20).all() and (pts[:, 1] < SIZE[1] - 20).all():
             out.append(T)
     return out
 
 
 def _view(T_cb, K_, D, model, rng, noise=0.1, name="v"):
-    obj = BOARD.object_points()
+    obj = board.object_points(BOARD)
     pts = project_points(obj, cv2.Rodrigues(T_cb[:3, :3])[0], T_cb[:3, 3], K_, D, model)
     pts = pts + rng.normal(0, noise, pts.shape)
-    return View(name, np.arange(len(obj)), pts, obj)
+    return {"name": name, "ids": np.arange(len(obj)), "img_pts": pts, "obj_pts": obj}
 
 
 @pytest.mark.parametrize("model,D", [("pinhole", np.array([-0.3, 0.1, 0.001, -0.001, -0.02])),
@@ -46,9 +41,9 @@ def test_mono_recovers_intrinsics(model, D):
     rng = np.random.default_rng(0)
     views = [_view(T, K, D, model, rng, name=f"v_{i:04d}") for i, T in enumerate(_random_cam_poses(rng, 20))]
     c = calibrate_mono(views, SIZE, model, verbose=False)
-    assert c.rms < 0.2
-    assert np.allclose(c.K[0, 0], K[0, 0], rtol=0.01)
-    assert abs(c.K[0, 2] - K[0, 2]) < 5
+    assert c["rms"] < 0.2
+    assert np.allclose(c["K"][0, 0], K[0, 0], rtol=0.01)
+    assert abs(c["K"][0, 2] - K[0, 2]) < 5
 
 
 def test_stereo_baseline_and_rectification():
@@ -62,9 +57,9 @@ def test_stereo_baseline_and_rectification():
     cl = calibrate_mono(Ls, SIZE, "pinhole", verbose=False)
     cr = calibrate_mono(Rs, SIZE, "pinhole", verbose=False)
     pairs = match_stereo_views(Ls, Rs)
-    calib = stereo_calibrate(pairs, cl, cr)
-    assert abs(calib.baseline - 0.050) < 0.0005
-    assert rectification_errors(calib, pairs).mean() < 0.2
+    cal = stereo_calibrate(pairs, cl, cr)
+    assert abs(calib.baseline(cal) - 0.050) < 0.0005
+    assert rectification_errors(cal, pairs).mean() < 0.2
 
 
 def test_stereo_fisheye_partial_views():
@@ -76,13 +71,13 @@ def test_stereo_fisheye_partial_views():
     for i, T in enumerate(_random_cam_poses(rng, 20)):
         vl = _view(T, K, D, "fisheye", rng, name=f"left_{i:04d}")
         vr = _view(T_RL @ T, K, D, "fisheye", rng, name=f"right_{i:04d}")
-        keep = np.sort(rng.choice(len(vl.ids), size=rng.integers(20, len(vl.ids) + 1), replace=False))
-        Ls.append(View(vl.name, vl.ids[keep], vl.img_pts[keep], vl.obj_pts[keep]))
+        keep = np.sort(rng.choice(len(vl["ids"]), size=rng.integers(20, len(vl["ids"]) + 1), replace=False))
+        Ls.append({k: (v if k == "name" else v[keep]) for k, v in vl.items()})
         Rs.append(vr)
     cl = calibrate_mono(Ls, SIZE, "fisheye", verbose=False)
     cr = calibrate_mono(Rs, SIZE, "fisheye", verbose=False)
-    calib = stereo_calibrate(match_stereo_views(Ls, Rs), cl, cr)
-    assert abs(calib.baseline - 0.050) < 0.0005
+    cal = stereo_calibrate(match_stereo_views(Ls, Rs), cl, cr)
+    assert abs(calib.baseline(cal) - 0.050) < 0.0005
 
 
 def test_hand_eye_recovers_transform_and_flips():
@@ -97,7 +92,7 @@ def test_hand_eye_recovers_transform_and_flips():
         T_c = invert_T(T @ T_gc_true) @ T_base_board
         v = _view(T_c, K, np.zeros(5), "pinhole", rng, noise=0.2)
         if i % 3 == 1:  # simule une inversion d'ordre des coins du damier
-            v = View(v.name, v.ids, v.img_pts[::-1].copy(), v.obj_pts)
+            v = {**v, "img_pts": v["img_pts"][::-1].copy()}
         T_bg.append(T)
         T_cb.append(board_pose(v, K, np.zeros(5), "pinhole")[0])
     T_cb = fix_chessboard_flips(T_bg, T_cb, BOARD)
@@ -111,10 +106,8 @@ def test_kinematic_refinement_recovers_offsets():
     """Offsets faux de quelques degrés sur épaule/coude/poignet : l'ajustement de faisceaux
     les retrouve en même temps que T_gripper_cam (cinématique réelle du SO-101, URDF du dépôt)."""
     pytest.importorskip("ikpy")
-    from sorting.config import PROJECT_ROOT, load_robot_config
-    from sorting.geometry.kinematics import Kinematics
-    from sorting.vision.calibration import refine_hand_eye_kinematics
-    kin = Kinematics.from_config(load_robot_config()["kinematics"], root=PROJECT_ROOT)
+    k_ = kin.load(files.load_config()["robot"]["kinematics"])
+    fk = lambda q: kin.fk(k_, q)  # noqa: E731
     rng = np.random.default_rng(4)
     # postures réelles d'une session teach (angles driver, deg)
     Q = np.array([[38.1, -27.4, 1.3, 69.1, 97.3], [22.8, -80.8, 21.8, 91.7, 97.4], [-7.5, -3.6, -27.9, 91.7, 114.0],
@@ -124,23 +117,24 @@ def test_kinematic_refinement_recovers_offsets():
     dq_true = np.array([0.0, 2.5, -2.0, 3.0, 0.0])
     s = np.sqrt(0.5)
     X_true = make_T(np.column_stack([[1, 0, 0], [0, -s, s], [0, -s, -s]]), [0.025, 0.05, 0.04])
-    obj = BOARD.object_points()
+    obj = board.object_points(BOARD)
     # mire posée là où regarde la caméra dans la posture 8, face à elle
-    T_bb = kin.fk(Q[7] + dq_true) @ X_true @ make_T(None, [-0.10, -0.06, 0.30])
+    T_bb = fk(Q[7] + dq_true) @ X_true @ make_T(None, [-0.10, -0.06, 0.30])
     views, qs = [], []
     for i, q in enumerate(Q):
-        T_cb = invert_T(kin.fk(q + dq_true) @ X_true) @ T_bb
+        T_cb = invert_T(fk(q + dq_true) @ X_true) @ T_bb
         if T_cb[2, 3] <= 0.05:
             continue
         pts = project_points(obj, cv2.Rodrigues(T_cb[:3, :3])[0], T_cb[:3, 3], K, np.zeros(5), "pinhole")
         ok = (pts[:, 0] > 0) & (pts[:, 0] < SIZE[0]) & (pts[:, 1] > 0) & (pts[:, 1] < SIZE[1])
         if ok.sum() < 20:
             continue
-        views.append(View(f"v_{i}", np.flatnonzero(ok), pts[ok] + rng.normal(0, 0.3, (ok.sum(), 2)), obj[ok]))
+        views.append({"name": f"v_{i}", "ids": np.flatnonzero(ok), "img_pts": pts[ok] + rng.normal(0, 0.3, (ok.sum(), 2)),
+                      "obj_pts": obj[ok]})
         qs.append(q)
     assert len(views) >= 6
     X0 = X_true @ make_T(rot_x(3) @ rot_z(-4), [0.008, -0.006, 0.01])  # départ volontairement faux
-    r = refine_hand_eye_kinematics(kin.fk, qs, views, K, np.zeros(5), "pinhole", X0, T_bb @ make_T(None, [0.01, 0, 0]),
+    r = calib.refine_hand_eye_kinematics(fk, qs, views, K, np.zeros(5), "pinhole", X0, T_bb @ make_T(None, [0.01, 0, 0]),
                                    joints=(1, 2, 3), prior_deg=10.0)
     assert np.allclose(r["dq"][[1, 2, 3]], dq_true[[1, 2, 3]], atol=0.3)
     assert np.linalg.norm(r["X"][:3, 3] - X_true[:3, 3]) < 0.002

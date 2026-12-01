@@ -1,14 +1,9 @@
 """Tests synthétiques du plan de table et de la mesure métrique (sans images)."""
 
-import sys
-from pathlib import Path
-
+import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from sorting.vision.measure import classify, measure_part, table_plane  # noqa: E402
-from sorting.vision.plane import fit_plane_ransac, intersect_rays  # noqa: E402
+from lib.measure import classify, fit_plane_ransac, intersect_rays, measure_part, table_plane
 
 K = np.array([[1145.0, 0, 960], [0, 1145.0, 540], [0, 0, 1]])
 H, W = 1080, 1920
@@ -50,13 +45,12 @@ def test_measure_rectangle_on_plane():
     px = np.round(px[:, :2] / px[:, 2:]).astype(int)
     mask = np.zeros((H, W), bool)
     mask[px[:, 1], px[:, 0]] = True
-    import cv2
     mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).astype(bool)
     m = measure_part(mask, P, K, plane=(n_t, d_t), refine=0)
-    assert abs(m.length - 0.040) < 0.0008
-    assert abs(m.shank_width - 0.006) < 0.0006
-    assert abs(m.depth_plane - c[2]) < 0.002
-    assert classify(m.length, m.shank_width, m.head_width) == "vis"
+    assert abs(m["length"] - 0.040) < 0.0008
+    assert abs(m["shank"] - 0.006) < 0.0006
+    assert abs(m["depth_plane"] - c[2]) < 0.002
+    assert classify(m["length"], m["shank"], m["head"]) == "vis"
 
 
 def test_classify():
