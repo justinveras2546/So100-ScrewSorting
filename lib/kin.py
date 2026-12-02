@@ -153,6 +153,39 @@ def ik(kin: dict, T_target: np.ndarray, q_init=None, tol_pos: float = 2e-3, tol_
 # ======================================================================
 # Caméra <-> base
 # ======================================================================
+def ik_tilted(kin: dict, p_target, roll_deg: float, q_init=None, max_tilt_deg: float = 45.0,
+              tol_pos: float = 2e-3) -> tuple[np.ndarray, float]:
+    """IK en position seule, pour la dépose (on lâche une vis : l'orientation importe peu) :
+    roulis du poignet fixé à roll_deg (câble de la caméra), pince aussi verticale que possible.
+    Plus haut et plus loin que la pince verticale. Renvoie (angles driver, inclinaison en deg) ;
+    IKError si la position n'est pas atteinte ou si la pince penche de plus de max_tilt_deg."""
+    from scipy.optimize import least_squares
+
+    q0 = np.zeros(len(ARM_JOINTS)) if q_init is None else np.asarray(q_init, dtype=float)
+    lo, hi = bounds_deg(kin)
+    p_t = np.asarray(p_target, dtype=float)
+
+    def residuals(x):  # x : les 4 premiers joints, le roulis est fixé
+        T = fk(kin, np.r_[x, roll_deg])
+        # position imposée ; verticalité seulement préférée (poids faible)
+        return np.concatenate([(T[:3, 3] - p_t) * 1000.0, 0.1 * np.cross(_approach(kin, T), _DOWN) * _DEG])
+
+    best = None
+    for seed in [np.clip(q0, lo, hi)] + list(_ik_seeds(q0, lo, hi)):
+        sol = least_squares(residuals, seed[:4], bounds=(lo[:4], hi[:4]), method="trf", max_nfev=300)
+        q = np.r_[sol.x, roll_deg]
+        T = fk(kin, q)
+        e_pos = float(np.linalg.norm(T[:3, 3] - p_t))
+        tilt = float(np.degrees(np.arccos(np.clip(_approach(kin, T) @ _DOWN, -1, 1))))
+        if e_pos <= tol_pos and tilt <= max_tilt_deg and (best is None or tilt < best[1]):
+            best = (q, tilt)
+            if tilt < 1.0:
+                break
+    if best is None:
+        raise IKError(f"IK inclinée : {np.round(p_t * 1000)} mm non atteint avec moins de {max_tilt_deg:.0f}° d'inclinaison")
+    return best
+
+
 def cam_to_base(kin: dict, p_cam, q, T_gc: np.ndarray, offset=None) -> np.ndarray:
     """Point(s) du repère caméra gauche (m, (...,3)) vers le repère base, angles driver q."""
     T = fk(kin, q) @ T_gc

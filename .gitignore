@@ -7,3 +7,8 @@ __pycache__/
 build/
 dist/
 
+
+# Gros fichiers générés (non versionnés)
+*.rrd
+data/picks/*.png
+urdf/assets/

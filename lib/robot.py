@@ -149,6 +149,8 @@ def write(bot: dict, positions: dict) -> dict:
     """Envoie une consigne {moteur: valeur} (moteurs absents inchangés) ; renvoie la consigne envoyée."""
     if all(n in positions for n in ARM_JOINTS):
         bot["q_cmd"] = np.array([positions[n] for n in ARM_JOINTS])  # pour le retour vidéo
+    if GRIPPER in positions:
+        bot["grip_cmd"] = float(positions[GRIPPER])  # pour la visualisation (lib/viz.py)
     if bot["hw"] is None:
         return _fake_write(bot, positions)
     sent = bot["hw"].send_action({f"{m}.pos": float(v) for m, v in positions.items()})
@@ -215,15 +217,17 @@ def reachable(bot: dict, T: np.ndarray) -> bool:
 # ======================================================================
 # Mouvements
 # ======================================================================
-def move_q(bot: dict, q_arm, speed_deg_s: float | None = None, check: bool = True) -> None:
+def move_q(bot: dict, q_arm, speed_deg_s: float | None = None, check: bool = True, correct: bool = True) -> None:
     """Interpolation linéaire articulaire à ~rate_hz, vitesse bornée par max_speed, puis
-    correction de l'erreur statique."""
+    correction de l'erreur statique (correct=False : sans, pour les trajets qui n'ont pas
+    besoin de précision ; jusqu'à iterations x wait_s secondes de gagnées)."""
     speed = min(speed_deg_s or bot["max_speed"], bot["max_speed"])
     if speed <= 0:
         raise SafetyError("vitesse nulle ou négative")
     q0, q1 = read_q(bot), np.asarray(q_arm, float)
     if check:
         check_q(bot, q1)
+    bot["q_goal"] = q1
     n_steps = max(1, int(np.ceil(np.max(np.abs(q1 - q0), initial=0.0) / speed * bot["rate_hz"])))
     for k in range(1, n_steps + 1):
         q = q0 + (q1 - q0) * k / n_steps
@@ -231,8 +235,24 @@ def move_q(bot: dict, q_arm, speed_deg_s: float | None = None, check: bool = Tru
             check_q(bot, q)
         write_q(bot, q)
         bot["sleep"](1.0 / bot["rate_hz"])
-    if bot["corr_iters"] > 0:
+    if correct and bot["corr_iters"] > 0:
         settle_correct(bot, q1)
+
+
+def wait_still(bot: dict, timeout: float = 8.0, still_deg: float = 0.3, period: float = 0.15) -> np.ndarray:
+    """Attend que le bras soit réellement immobile (deux lectures de suite à moins de still_deg
+    d'écart) : les servos peuvent encore rouler après la dernière consigne. Renvoie les angles."""
+    t_end = time.time() + timeout
+    prev, n_still = read_q(bot), 0
+    while time.time() < t_end:
+        bot["sleep"](period)
+        q = read_q(bot)
+        n_still = n_still + 1 if np.max(np.abs(q - prev)) < still_deg else 0
+        if n_still >= 2:
+            return q
+        prev = q
+    log.warning("bras encore en mouvement après %.0f s", timeout)
+    return read_q(bot)
 
 
 def settle_correct(bot: dict, goal) -> np.ndarray:
@@ -255,11 +275,12 @@ def settle_correct(bot: dict, goal) -> np.ndarray:
     return err
 
 
-def move_pose(bot: dict, T_base_gripper: np.ndarray, speed_deg_s: float | None = None) -> np.ndarray:
+def move_pose(bot: dict, T_base_gripper: np.ndarray, speed_deg_s: float | None = None,
+              correct: bool = True) -> np.ndarray:
     """IK puis mouvement articulaire. Renvoie les angles bras visés."""
     check_pose(bot, T_base_gripper)
     q = kin_.ik(bot["kin"], T_base_gripper, q_init=read_q(bot))
-    move_q(bot, q, speed_deg_s)
+    move_q(bot, q, speed_deg_s, correct=correct)
     return q
 
 

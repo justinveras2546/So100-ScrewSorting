@@ -57,3 +57,6 @@ def test_classify():
     assert classify(0.030, 0.004, 0.007) == "vis"
     assert classify(0.005, 0.008, 0.010) == "ecrou"
     assert classify(0.200, 0.004, 0.005) == "inconnu"
+    # vis courte (16 mm, tige 7, tête 9,5 : mesures réelles du 02/12) : reconnue par sa tête
+    assert classify(0.016, 0.007, 0.0095) == "vis"
+    assert classify(0.0115, 0.010, 0.0105) == "ecrou"  # écrou M6 à plat

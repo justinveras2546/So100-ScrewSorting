@@ -87,13 +87,20 @@ def start_preview(grab, cal: dict, bot: dict, T_gc: np.ndarray, display: bool = 
 
 
 def _preview_loop(pv: dict) -> None:
+    t_fail, n_fail = 0.0, 0
     while pv["running"]:
         try:
             l, r = pv["grab"](0)
         except Exception as e:  # une image perdue ne doit pas arrêter le retour vidéo
-            print(f"(caméra : {e})")
+            if n_fail == 0 or time.time() - t_fail > 5.0:  # un message toutes les 5 s, pas à chaque image
+                print(f"(caméra : {e} ; câble USB débranché ou tiré par le bras ?)")
+                t_fail = time.time()
+            n_fail += 1
             time.sleep(0.1)
             continue
+        if n_fail:
+            print(f"(caméra : de nouveau lue après {n_fail} échecs)")
+            n_fail = 0
         with pv["lock"]:
             pv["pair"], pv["t_pair"] = (l, r), time.time()
         if pv["display"]:

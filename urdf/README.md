@@ -11,4 +11,6 @@ Le fichier `so100.urdf` (et ses meshes) n'est pas versionné ici.
    - `joints` : correspondance moteur LeRobot -> joint URDF,
    - `last_joint` : dernier joint du poignet (le joint de pince est ignoré).
 
-Seule la chaîne cinématique est utilisée (ikpy), les meshes ne sont pas lus.
+La cinématique (ikpy) n'utilise que la chaîne de joints. Les meshes (`assets/*.stl`, 16 Mo, non
+versionnés) ne servent qu'au visualiseur (`6_pick.py --viz`) ; sans eux le bras y est dessiné en
+squelette. Les récupérer depuis `Simulation/SO101/assets/` du dépôt SO-ARM100.

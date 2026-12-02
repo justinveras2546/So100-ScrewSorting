@@ -72,6 +72,32 @@ vision:
   gripper_box: [0.6, 0.55, 1.0, 1.0]     # zone de la pince dans l'image gauche rectifiée (fractions x0 y0 x1 y1)
 
 # ----------------------------------------------------------------------------------------
+# Bacs de dépose repérés par un marqueur ArUco (lib/markers.py). Le point de dépose est donné
+# dans le repère du marqueur : origine au centre, x vers la droite du motif, y vers le haut du
+# motif (tools/check_bin.py affiche x en rouge, y en vert). Une entrée par classe de pièce.
+# ----------------------------------------------------------------------------------------
+bins:
+  dictionary: DICT_4X4_50
+  marker_size: 0.0376       # m, côté du carré noir extérieur (mesuré : 37,6 mm)
+  drop_margin: 0.05         # m, dépose à cette hauteur au-dessus du marqueur (collé sur le dessus du bac) ; 2 cm : trop bas (02/12)
+  max_tilt_deg: 45.0        # inclinaison max de la pince pour la dépose : penchée, elle monte plus haut et plus loin
+                            #   que verticale (~8 cm max au-dessus de la table, 22 cm de l'axe)
+  drop_margin_min: 0.02     # m, si drop_margin n'est pas atteignable, la dépose descend jusqu'ici (pas de 1 cm)
+  approach: 0.05            # m, pré-approche au-dessus du point de dépose (même logique que la saisie)
+  # Si le marqueur n'est pas dans la vue large : la caméra vise ce point (repère base, m ;
+  # z = table_z) depuis view_distance pour le chercher. null = dépose à la pose d'observation.
+  view_xy: null
+  view_distance: 0.26
+  boxes:
+    vis:
+      id: 3
+      # centre de l'ouverture dans le repère marqueur : 37,6/2 + 1 (bord marqueur -> ouverture)
+      # + 89/2 (ouverture 105 x 89 mm, 89 dans l'axe marqueur -> ouverture) = 64,3 mm selon -x
+      # (sens vérifié sur le vrai bac le 02/12 avec tools/check_bin.py)
+      offset_mm: [-64.3, 0.0, 0.0]
+      drop_height: null             # m au-dessus de la table pour forcer la hauteur ; null = marqueur + drop_margin
+
+# ----------------------------------------------------------------------------------------
 # Calibration main-oeil (lib/calib.py, HAND_EYE)
 # ----------------------------------------------------------------------------------------
 hand_eye:
@@ -141,6 +167,13 @@ robot:
       tol_deg: 0.3
       max_deg: 8.0     # correction totale max par joint : ne pas pousser un bras bloqué
       wait_s: 0.4
+
+  # Rotation du poignet (wrist_roll) : au-delà de max_dev degrés de ref, le câble USB de la
+  # caméra se tord et se débranche (essai du 02/12 : 153° pour la dépose). 6_pick.py choisit
+  # l'orientation de pince qui le tourne le moins et refuse les poses au-delà.
+  wrist_roll:
+    ref: 100.0     # deg, poignet à la pose d'observation et au repos
+    max_dev: 90.0  # deg ; 90 au moins : les deux saisies possibles (en travers de la vis) sont à 180°
 
   workspace:
     z_min: 0.042           # m, hauteur TCP minimale (repère base) : table (41 mm) + 1 mm. 6_pick.py

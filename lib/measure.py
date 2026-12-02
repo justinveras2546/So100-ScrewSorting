@@ -157,10 +157,13 @@ def measure_part(mask: np.ndarray, points: np.ndarray, K: np.ndarray, plane=None
 
 
 def classify(length: float, shank: float, head: float) -> str:
-    """Type plausible d'après la géométrie (m) : vis allongée, écrou compact, sinon inconnu."""
+    """Type plausible d'après la géométrie (m) : vis allongée, ou courte mais avec une tête plus
+    large que la tige (vis de 16 mm : L/tige ~2,2, tête/tige ~1,3 ; essai du 02/12), écrou
+    compact (aussi large partout), sinon inconnu."""
     if not (0.0012 <= shank <= 0.015):
         return "inconnu"
-    if length / shank >= 2.5 and 0.003 <= length <= 0.08:
+    elongation = length / shank
+    if 0.003 <= length <= 0.08 and (elongation >= 2.5 or (elongation >= 1.8 and head / shank >= 1.15)):
         return "vis"
     if length / max(head, 1e-6) < 1.6 and 0.003 <= head <= 0.015:
         return "ecrou"
@@ -175,13 +178,32 @@ def head_end(m: dict, frac: float = 0.25) -> float:
     return float(s[0] if w[:k].mean() >= w[-k:].mean() else s[-1])
 
 
-def grasp_point(m: dict, from_head: float = 0.35) -> np.ndarray:
-    """Point de saisie sur l'axe, à `from_head` x longueur depuis la tête (repère rectifié,
-    à hauteur de l'axe de la vis)."""
+def head_length(m: dict) -> float:
+    """Longueur de la tête le long de l'axe (m) : depuis le bout côté tête jusqu'à la tranche
+    où la largeur redescend à mi-chemin entre tête et tige (après être passée dans la tête :
+    les premières tranches, au bout arrondi, sont étroites)."""
+    s, w = m["profile"]
+    if s[0] != head_end(m):
+        s, w = s[::-1], w[::-1]  # parcours depuis la tête
+    wide = w >= (m["head"] + m["shank"]) / 2
+    if not wide.any():
+        return 0.0
+    first = int(np.argmax(wide))
+    after = np.nonzero(~wide[first:])[0]
+    return float(abs(s[first + after[0]] - s[0])) if len(after) else 0.0
+
+
+def grasp_point(m: dict, from_head: float = 0.35, past_head: float = 0.005) -> np.ndarray:
+    """Point de saisie sur l'axe (repère rectifié, à hauteur de l'axe de la vis), à `from_head`
+    x longueur depuis la tête, mais au moins `past_head` après la fin de la tête : sur une vis
+    courte (16 mm), 35 % tombe sur la tête et les mors glissent. Jamais plus près du bout que
+    past_head."""
     s_head = head_end(m)
     s, _ = m["profile"]
     s_tip = float(s[-1] if s_head == s[0] else s[0])
-    return m["center"] + m["axis"] * (s_head + from_head * (s_tip - s_head))
+    length = abs(s_tip - s_head)
+    d = min(max(from_head * length, head_length(m) + past_head), length - past_head)
+    return m["center"] + m["axis"] * (s_head + np.sign(s_tip - s_head) * max(d, 0.0))
 
 
 # ======================================================================
@@ -241,7 +263,40 @@ def analyse_pair(depth: dict, segment, img_l: np.ndarray, img_r: np.ndarray,
             except ValueError as e:
                 part["error"] = str(e)
         parts.append(part)
-    return {"rect_l": rl, "disparity": disp, "plane": plane, "plane_inliers": frac, "parts": parts}
+    return {"rect_l": rl, "rect_r": rr, "disparity": disp, "plane": plane, "plane_inliers": frac, "parts": parts}
+
+
+def right_only(scene: dict, segment, cal: dict, dilate: int = 41) -> list[np.ndarray]:
+    """Pièces que seule la caméra droite voit (cachées à gauche par la pince, ou hors de son
+    champ) : position approximative de chacune (m, repère gauche rectifié), rayon de la caméra
+    droite prolongé jusqu'au plan de table. Sert seulement à viser la pièce pour que la gauche
+    la voie aussi : la mesure se fait ensuite normalement, en stéréo."""
+    if scene["plane"] is None:
+        return []
+    n, d = scene["plane"]  # n . X + d = 0
+    K = stereo.K_rect(cal)
+    f, cx, cy = K[0, 0], K[0, 2], K[1, 2]
+    o = np.array([-cal["P2"][0, 3] / cal["P2"][0, 0], 0.0, 0.0])  # centre de la caméra droite rectifiée
+    seen = np.zeros(scene["rect_l"].shape[:2], np.uint8)
+    for part in scene["parts"]:
+        seen |= part["mask"].astype(np.uint8)
+    seen = cv2.dilate(seen, np.ones((dilate, dilate), np.uint8)) > 0
+    h, w = seen.shape
+    found = []
+    for inst in segment(scene["rect_r"]):
+        if touches_border(inst["mask"]):
+            continue
+        u, v = centroid(inst["mask"])
+        ray = np.array([(u - cx) / f, (v - cy) / f, 1.0])
+        t = -(n @ o + d) / (n @ ray)
+        if t <= 0:
+            continue
+        X = o + t * ray
+        ul, vl = int(round(f * X[0] / X[2] + cx)), int(round(f * X[1] / X[2] + cy))
+        if 0 <= ul < w and 0 <= vl < h and seen[vl, ul]:
+            continue  # la même pièce, vue aussi à gauche
+        found.append(X)
+    return found
 
 
 def is_ok(part: dict) -> bool:
