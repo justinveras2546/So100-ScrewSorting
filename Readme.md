@@ -17,9 +17,12 @@ lib/                   fonctions partagées, sans classes
   measure.py           plan de table, longueur, largeurs, point de saisie
   kin.py               FK / IK, caméra -> base, look_at
   robot.py             bras LeRobot ou simulé, mouvements, pince, garde-fous
+  objects.py           objets appris par photos : DINOv2, scène vide, position stéréo
   geom.py, files.py, ui.py
 0_make_board.py ... 6_pick.py   un script par étape, dans l'ordre d'utilisation
-tools/                 check_fk.py, report_figures.py
+7_sort_objects.py      objets quelconques appris par photos (voir plus bas)
+tools/                 check_fk.py, report_figures.py, phone_recognition.py, demo_object_sorting.py
+data/phone_objects/    photos de téléphone (gourde, manette, pièce) pour régler la reconnaissance
 yolo/                  auto_label.py, train.py
 tests/                 python -m pytest
 ```
@@ -35,9 +38,33 @@ tests/                 python -m pytest
 | `4_hand_eye.py teach / collect / solve / touch` | main-oeil -> `calib/hand_eye.npz` |
 | `5_measure.py --pairs DOSSIER` | longueur, tige, tête des vis |
 | `6_pick.py` | démo complète : observation, vue large, vue rapprochée, saisie |
+| `7_sort_objects.py teach / bin / scan / live` | objets appris par photos, une prise supervisée |
 
 Chaque script a `--help`. `--fake` simule le bras, `--images DOSSIER` remplace les caméras
 par des paires enregistrées (`DOSSIER/left`, `DOSSIER/right`).
+
+## Objets appris par photos (teach and sort)
+
+`7_sort_objects.py` range des objets quelconques (pas seulement des vis) : on photographie
+chaque objet, on lui donne un nom et un bac ; ensuite les objets vus par la stéréo sont
+reconnus par comparaison avec ces photos (DINOv2 pré-entraîné, aucun entraînement) et situés
+dans le repère base. Les objets sont séparés de la table par différence avec une photo de la
+scène vide prise de la même pose. Détails, choix et limites : `docs/OBJECT_SORTING_REPORT.md`.
+
+```
+pip install -e ".[recognition]"
+python tools/download_object_encoder.py      # une fois : DINOv2 en cache local
+python tests/test_objects.py                 # logique, sans modèle ni matériel
+python tools/phone_recognition.py            # DINOv2 sur data/phone_objects + contrôle de la règle
+python tools/demo_object_sorting.py          # chaîne stéréo complète sur une paire de synthèse
+```
+
+Un objet n'est nommé que si son score atteint 0,45 et dépasse le deuxième objet de 0,35
+(`THRESHOLD` / `MARGIN` de `lib/objects.py`, `--threshold` / `--margin`). `scan` et `live`
+sans `--execute` ne bougent jamais le bras. `live --execute --target NOM` fait une seule prise :
+confirmations CONNECT et PICK, trajet entier vérifié avant le premier mouvement, scène reprise
+avant d'exécuter. Bac : pose apprise avec `bin`, sinon le marqueur ArUco du bac de même nom dans
+`bins.boxes` et la dépose de `6_pick.py`.
 
 ## Ajouter une méthode
 
@@ -58,5 +85,5 @@ nom dans `config.yaml` :
 
 ```
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[robot,yolo,dev]"
+pip install -e ".[robot,yolo,dev]"      # + recognition pour 7_sort_objects.py
 ```

@@ -1,0 +1,25 @@
+{
+  "protocol": "All individual photos are references. Original combined scene is excluded from reference set. Crops retain background. Rectangles manually supplied.",
+  "references": [
+    {"object":"bottle","file":"WhatsApp Image 2026-12-02 at 09.54.56.jpeg","rect":[300,235,270,855],"original":true},
+    {"object":"controller","file":"WhatsApp Image 2026-12-02 at 09.54.56 (1).jpeg","rect":[90,700,660,480],"original":true},
+    {"object":"coin","file":"WhatsApp Image 2026-12-02 at 09.54.56 (2).jpeg","rect":[425,710,185,165],"original":true},
+    {"object":"controller","file":"WhatsApp Image 2026-12-02 at 10.08.36.jpeg","rect":[185,595,660,610],"original":false},
+    {"object":"bottle","file":"WhatsApp Image 2026-12-02 at 10.08.36 (1).jpeg","rect":[355,315,230,740],"original":false},
+    {"object":"bottle","file":"WhatsApp Image 2026-12-02 at 10.08.36 (2).jpeg","rect":[375,230,220,730],"original":false},
+    {"object":"bottle","file":"WhatsApp Image 2026-12-02 at 10.08.36 (3).jpeg","rect":[425,570,260,540],"original":false},
+    {"object":"bottle","file":"WhatsApp Image 2026-12-02 at 10.08.36 (4).jpeg","rect":[395,550,255,425],"original":false},
+    {"object":"coin","file":"WhatsApp Image 2026-12-02 at 10.08.36 (5).jpeg","rect":[385,770,200,195],"original":false},
+    {"object":"coin","file":"WhatsApp Image 2026-12-02 at 10.08.36 (6).jpeg","rect":[420,740,180,170],"original":false},
+    {"object":"controller","file":"WhatsApp Image 2026-12-02 at 10.08.36 (7).jpeg","rect":[45,435,855,630],"original":false},
+    {"object":"controller","file":"WhatsApp Image 2026-12-02 at 10.08.36 (8).jpeg","rect":[245,465,565,500],"original":false},
+    {"object":"controller","file":"WhatsApp Image 2026-12-02 at 10.08.36 (9).jpeg","rect":[120,490,670,420],"original":false},
+    {"object":"controller","file":"WhatsApp Image 2026-12-02 at 10.08.36 (10).jpeg","rect":[160,650,600,420],"original":false}
+  ],
+  "test_scene":"WhatsApp Image 2026-12-02 at 09.54.56 (3).jpeg",
+  "queries":[
+    {"expected":"bottle","rect":[145,445,550,230]},
+    {"expected":"controller","rect":[65,705,670,485]},
+    {"expected":"coin","rect":[337,1055,110,120]}
+  ]
+}

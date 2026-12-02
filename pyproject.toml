@@ -19,6 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 robot = ["lerobot[feetech]>=0.6,<0.7"]
 yolo = ["ultralytics>=8.3"]
+recognition = ["torch>=2.2", "transformers>=4.40,<5", "pillow>=10"]  # 7_sort_objects.py (DINOv2)
 dev = ["pytest>=7"]
 
 # Rien à installer pour lancer les scripts : `pip install -e ".[robot,yolo,dev]"` sert

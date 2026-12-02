@@ -12,3 +12,7 @@ dist/
 *.rrd
 data/picks/*.png
 urdf/assets/
+outputs/objects/
+outputs/object_demo/
+outputs/phone_recognition/
+hf-cache/
