@@ -36,8 +36,7 @@ import time
 import cv2
 import numpy as np
 
-from lib import calib, cam, files, kin, markers, measure, robot, segment, stereo, ui, viz
-from lib.geom import make_T, rot_z
+from lib import calib, cam, files, kin, markers, measure, pick, robot, segment, stereo, ui, viz
 
 LOG_DIR = "data/picks"
 
@@ -117,66 +116,6 @@ def locate(scene, cal, q, k_, X, offset, args, near_base=None):
             "mask": part["mask"], "axis_px": m["axis_px"]}
 
 
-def wrist_dev(bot, T, args):
-    """Rotation du poignet (deg) par rapport à sa position de référence pour atteindre T, ou
-    None si T est inatteignable ou demande de tourner au-delà de wrist_roll.max_dev (le câble
-    de la caméra se tord et se débranche)."""
-    try:
-        robot.check_pose(bot, T)
-        q = kin.ik(bot["kin"], T, q_init=robot.read_q(bot))
-    except (kin.IKError, robot.SafetyError):
-        return None
-    dev = abs((q[4] - args.roll_ref + 180.0) % 360.0 - 180.0)
-    return dev if dev <= args.roll_max else None
-
-
-def drop_poses(bot, bin_, args, approach: float, z_floor: float, q_seed):
-    """(angles de pré-approche, angles de dépose) au-dessus de l'ouverture du bac, ou None si
-    hors d'atteinte. On lâche une vis : la pince peut pencher (jusqu'à bins.max_tilt_deg, ce qui
-    monte plus haut et plus loin que la pince verticale) et le poignet reste à sa rotation de
-    référence (câble de la caméra). Pré-approche réduite (moitié, puis aucune), puis dépose
-    abaissée par pas de 1 cm jusqu'à z_floor (repère base) si besoin."""
-    p = bin_["drop"]
-    z0 = bin_["drop_z"] if bin_["drop_height"] is None else args.table_ref + bin_["drop_height"]
-    print(f"  dessus du bac à {(bin_['drop'][2] - args.table_ref) * 1000:.0f} mm de la table (marqueur), "
-          f"dépose visée à {(z0 - args.table_ref) * 1000:.0f} mm")
-
-    def solve(z, seed):
-        try:
-            q, tilt = kin.ik_tilted(bot["kin"], [p[0], p[1], z], args.roll_ref, seed, args.drop_tilt)
-            robot.check_q(bot, q)  # workspace (hauteur min, portée)
-            return q, tilt
-        except (kin.IKError, robot.SafetyError):
-            return None
-
-    for z in np.arange(z0, min(z_floor, z0) - 1e-6, -0.01):
-        drop = solve(z, q_seed)
-        if drop is None:
-            continue
-        for a in (approach, approach / 2, 0.0):
-            pre = drop if a == 0.0 else solve(z + a, drop[0])
-            if pre is not None:
-                if z < z0 - 1e-6:
-                    print(f"  dépose abaissée à {(z - args.table_ref) * 1000:.0f} mm de la table (hors d'atteinte plus haut)")
-                print(f"  dépose prévue à {(z - args.table_ref) * 1000:.0f} mm de la table, pince inclinée de "
-                      f"{drop[1]:.0f}°, pré-approche {a * 100:.1f} cm")
-                return pre[0], drop[0]
-    return None
-
-
-def path_clear(k_, q_a, q_b, bin_, table_z: float, n: int = 25, bin_radius: float = 0.12) -> bool:
-    """Le trajet articulaire linéaire (celui de robot.move_q) de q_a à q_b passe-t-il sans
-    risque ? TCP à 2 cm au moins au-dessus du bac à moins de bin_radius de son ouverture,
-    à 3 cm au moins au-dessus de la table ailleurs. Sinon on passe par la pose d'observation."""
-    q_a, q_b = np.asarray(q_a, float), np.asarray(q_b, float)
-    for s in np.linspace(0, 1, n):
-        p = kin.fk(k_, q_a + (q_b - q_a) * s)[:3, 3]
-        near_bin = np.linalg.norm(p[:2] - bin_["drop"][:2]) < bin_radius
-        if p[2] < (bin_["drop"][2] + 0.02 if near_bin else table_z + 0.03):
-            return False
-    return True
-
-
 def locate_bin(bin_, bot, pv, cal, k_, X, offset, bcfg, kind, args, rv=None):
     """Bac vu dans la vue large, sinon cherché en visant bins.view_xy. Renvoie (bac, poses de
     dépose) ; poses = None si pas de bac ou hors d'atteinte (dépose à la pose d'observation)."""
@@ -195,8 +134,7 @@ def locate_bin(bin_, bot, pv, cal, k_, X, offset, bcfg, kind, args, rv=None):
             print("Bac non trouvé : dépose à la pose d'observation")
         return None, None
     # plancher : jamais à moins de drop_margin_min au-dessus du bac (vis qui accroche le bord)
-    z_floor = bin_["drop"][2] + float(bcfg.get("drop_margin_min", 0.02))
-    poses = drop_poses(bot, bin_, args, float(bcfg.get("approach", 0.05)), z_floor, robot.read_q(bot))
+    poses = pick.bin_drop(bot, bin_, bcfg, args.table_ref, args.roll_ref, args.drop_tilt, robot.read_q(bot))
     if poses is None:
         print(f"Bac hors d'atteinte (même pince inclinée de {args.drop_tilt:.0f}°) : dépose à la pose d'observation")
     return bin_, poses
@@ -333,21 +271,14 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
     # qu'elle est cohérente avec la config) : le TCP ne descend jamais à moins de 1 mm
     bot["z_min"] = min(bot["z_min"], target["table_z"] + 0.001)
     z_grasp = max(target["table_z"] + args.grasp_height, bot["z_min"])
-    yaw0 = float(np.degrees(np.arctan2(target["axis"][1], target["axis"][0]))) + 90.0
     # des deux lacets en travers de la vis, celui qui tourne le moins le poignet
-    T_pre = T_grasp = None
-    best = None
-    for yaw in (yaw0, yaw0 + 180.0):
-        Tp = make_T(rot_z(yaw), [g[0], g[1], z_grasp + args.approach])
-        Tg = make_T(rot_z(yaw), [g[0], g[1], z_grasp])
-        d = wrist_dev(bot, Tg, args)
-        if d is not None and wrist_dev(bot, Tp, args) is not None and (best is None or d < best):
-            T_pre, T_grasp, best = Tp, Tg, d
-    if T_pre is None:
+    grasp = pick.vertical_grasp(bot, g, z_grasp, target["axis"], args.approach, args.roll_ref, args.roll_max)
+    if grasp is None:
         print("Point de saisie hors d'atteinte (pince verticale, ou poignet tourné au-delà de "
               "robot.wrist_roll.max_dev) : vis ignorée, la rapprocher du robot")
         args.skip.append(target["grasp"])
         return "hors_atteinte"
+    T_pre, T_grasp = grasp
     log["grasp_target_mm"] = (T_grasp[:3, 3] * 1000).round(1).tolist()
     viz.pose(rv, "pre_saisie", T_pre)
     viz.pose(rv, "saisie", T_grasp, "saisie")
@@ -368,7 +299,7 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
         if poses is not None:
             viz.pose(rv, "depose", kin.fk(k_, poses[1]), "dépose")
             pv["status"], pv["target"] = "dry-run : verifier la depose", bin_["drop"]
-            if not path_clear(k_, robot.read_q(bot), poses[0], bin_, args.table_ref):
+            if not pick.path_clear(k_, robot.read_q(bot), poses[0], bin_, args.table_ref):
                 robot.move_q(bot, q_obs, speed_deg_s=args.speed, check=False, correct=False)
             robot.move_q(bot, poses[0], speed_deg_s=args.speed, correct=False)
             print("--dry-run : arrêt 5 s à la pré-approche du bac. Vérifie que la pince est au-dessus de l'ouverture.")
@@ -404,7 +335,7 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
         log["drop_target_mm"] = (T_drop[:3, 3] * 1000).round(1).tolist()
         print(f"Dépose dans le bac « {bin_['kind']} » : {np.round(T_drop[:3, 3] * 1000, 1)} mm (base)")
         pv["status"], pv["target"] = "pre-approche du bac", bin_["drop"]
-        if not path_clear(k_, robot.read_q(bot), q_dpre, bin_, args.table_ref):
+        if not pick.path_clear(k_, robot.read_q(bot), q_dpre, bin_, args.table_ref):
             print("  trajet direct trop bas (bord du bac) : passage par la pose d'observation")
             robot.move_q(bot, q_obs, speed_deg_s=args.speed, check=False, correct=False)
         robot.move_q(bot, q_dpre, speed_deg_s=args.speed, correct=False)
@@ -468,10 +399,9 @@ def main() -> None:
     if args.weights:
         vis["weights"] = args.weights
     bcfg = cfg.get("bins") or {}
-    args.table_ref = float(rcfg.get("table_z", 0.046))
-    wcfg = rcfg.get("wrist_roll") or {}
-    args.roll_ref, args.roll_max = float(wcfg.get("ref", 100.0)), float(wcfg.get("max_dev", 90.0))
-    args.drop_tilt = float(bcfg.get("max_tilt_deg", 45.0))
+    lim = pick.limits(rcfg, bcfg)
+    args.table_ref, args.roll_ref, args.roll_max = lim["table_z"], lim["roll_ref"], lim["roll_max"]
+    args.drop_tilt = lim["max_tilt"]
     args.obs_dist = float((rcfg.get("observation") or {}).get("distance", 0.26))
     cal = calib.load(cfg)
     if cal["T_gripper_camL"] is None:

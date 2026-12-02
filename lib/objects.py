@@ -1,6 +1,7 @@
 """Objets appris par photos (« teach and sort ») : reconnaissance DINOv2 et position stéréo.
 
-Aucun accès au matériel ici (ni bras, ni caméras) : 7_sort_objects.py s'en charge.
+Aucun accès au matériel ici (ni bras, ni caméras) : 7_sort_objects.py s'en charge, et la prise
+elle-même est dans lib/pick.py. Réglages par défaut : section `objects` de config.yaml.
 
 - Masque d'un objet : différence avec une photo de la scène vide prise de la MÊME pose
   (`foreground`), aucune hypothèse sur la forme (pas de vis).
@@ -66,6 +67,7 @@ def crop(frame: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 # Règle d'acceptation calibrée sur les photos de téléphone (2026-12-02, tools/phone_recognition.py) :
 # objets connus 0,69-0,90 avec un écart >= 0,59, inconnus simulés <= 0,18 / écart <= 0,17.
+# Valeurs par défaut des fonctions ; les scripts lisent objects.threshold / objects.margin (config.yaml).
 THRESHOLD = .45
 MARGIN = .35
 
@@ -211,6 +213,30 @@ def localize(mask, points, rect_to_cam, T_base_cam=None, offset=None, min_covera
     return result
 
 
+def grasp_target(lib: dict, result: dict, table_z: float, z_min: float) -> tuple[np.ndarray, np.ndarray, float]:
+    """(point visible xyz, axe principal, hauteur de saisie z) dans le repère base, pour un objet
+    reconnu ET situé (ligne de analyse_objects) ; la hauteur est la hauteur apprise
+    (teach --grasp-height-mm) au-dessus de la table table_z. ValueError si l'objet n'est pas
+    saisissable : non reconnu, non situé, sans hauteur apprise, incohérent avec la table, ou
+    saisie sous z_min (workspace) ou au-dessus de la surface vue."""
+    if not result.get("name") or not result.get("localization"):
+        raise ValueError("Reconnaissance et position doivent toutes deux avoir réussi")
+    loc = result["localization"]
+    if loc["base_xyz_m"] is None:
+        raise ValueError("Transformation caméra -> base nécessaire pour saisir")
+    height = lib["data"]["objects"][result["name"]].get("grasp_height_mm")
+    if height is None:
+        raise ValueError("Apprendre une hauteur de saisie (teach --grasp-height-mm) avant une prise réelle")
+    xyz = np.array(loc["base_xyz_m"], float)
+    # la surface visible doit correspondre à un objet posé sur la table (pas de rayon de vis supposé)
+    if not table_z - .003 <= xyz[2] <= table_z + .15:
+        raise ValueError("Hauteur de l'objet incohérente avec la table calibrée")
+    z = table_z + height / 1000
+    if z < z_min or z > xyz[2] + .005:
+        raise ValueError("Hauteur de saisie apprise hors de l'objet ou sous la table")
+    return xyz, np.array(loc["axis_base"], float), z
+
+
 def analyse_objects(depth: dict, lib: dict, left, right, background, T_base_cam=None, offset=None,
                     threshold: float = THRESHOLD, margin: float = MARGIN, min_area: int = 400,
                     difference: float = 30) -> tuple[list, np.ndarray]:
@@ -244,7 +270,7 @@ def analyse_objects(depth: dict, lib: dict, left, right, background, T_base_cam=
         colour = (0, 180, 0) if match["name"] and match["localization"] else (0, 0, 255)
         cv2.drawContours(overlay, cnts, -1, colour, 2)
         yy, xx = np.nonzero(mask)
-        cv2.putText(overlay, f"{i + 1}: {match['name'] or 'UNKNOWN'} -> {match['bin'] or '-'} ({match['score']:.2f})",
+        cv2.putText(overlay, f"{i + 1}: {match['name'] or 'INCONNU'} -> {match['bin'] or '-'} ({match['score']:.2f})",
                     (int(xx.min()), max(20, int(yy.min()) - 8)), cv2.FONT_HERSHEY_SIMPLEX, .6, colour, 2)
     return results, overlay
 

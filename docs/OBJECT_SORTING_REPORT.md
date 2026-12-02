@@ -13,6 +13,8 @@ Libraries taught with the old classical encoder cannot be loaded; re-teach the o
 
 **Moved to the `simplify` architecture (2 December 2026).** The code now follows the `lib/` + numbered-script layout of the `simplify` branch: `lib/objects.py` (plain functions and dicts instead of the `Encoder` / `ObjectLibrary` classes, same JSON library format and encoder identity `dinov2:facebook/dinov2-small`), `7_sort_objects.py` (same `teach` / `bin` / `scan` / `live` commands) and `tools/`. Depth and rectification use `lib/calib.py` and `lib/stereo.py` (same SGBM settings, depth range 0.10-0.60 m), motion uses `lib/robot.py` and `lib/kin.py`, and a bin can now also be an ArUco-marked box from `bins.boxes` in `config.yaml`, using the drop logic of `6_pick.py` (section 8). Thresholds, segmentation and localization are unchanged; the phone-photo check gives identical numbers (14/14 known, 3/3 scene, 0/17 unknown).
 
+**Shared pick logic (2 December 2026).** Grasp, drop and path checks now live in `lib/pick.py`, used by both `6_pick.py` and `7_sort_objects.py` (which no longer imports a numbered script): `vertical_grasp`, `drop_poses` / `bin_drop` / `drop_angles`, `path_clear`, `validate_path`, `plan_pick` and `execute_pick`. The object-specific grasp checks moved to `lib/objects.grasp_target`. Teach-and-sort defaults (library path, model, threshold, margin, segmentation, depth range, approach, speed, tracking tolerance, path step) are read from the `objects` section of `config.yaml`; command-line options still override them. Values and safety behaviour are unchanged; `6_pick.py` sends the same commands as before.
+
 ## 1. Goal and delivered scope
 
 The user photographs an individual object, gives it an identity, and assigns a destination box. Later, a stereo observation identifies visible objects by comparison with those reference photographs and estimates their positions. No object-specific neural-network training is required.
@@ -28,15 +30,18 @@ The implementation is in a writable copy of the repository; the original Desktop
 | File | Responsibility |
 |---|---|
 | `lib/objects.py` | Foreground masks, masked crops, DINOv2 encoder, reference storage, matching and localization (no hardware IO) |
-| `7_sort_objects.py` | `teach`, `bin`, `scan`, and `live` commands; grasp planning, full-path preflight, bin drop and reviewed execution |
+| `7_sort_objects.py` | `teach`, `bin`, `scan`, and `live` commands (command line and orchestration only) |
+| `lib/pick.py` | Grasp planning, full-path preflight, bin drop and reviewed execution, shared with `6_pick.py` |
 | `tools/download_object_encoder.py` | Explicit one-time model download |
 | `tools/phone_recognition.py` | DINOv2 on the phone photos and acceptance-rule check |
 | `tools/demo_object_sorting.py` | Reproducible synthetic stereo demonstration |
-| `tests/test_objects.py` | Hardware-independent regression tests |
+| `tests/test_objects.py` | Hardware-independent recognition and localization tests |
+| `tests/test_pick.py` | Grasp, drop and path tests with the simulated arm |
+| `config.yaml` (`objects`) | Default library, model, acceptance rule and motion settings |
 | `data/phone_objects/` | Phone reference photos and manifest |
 | `pyproject.toml` | New optional `recognition` dependencies |
 
-Existing stereo calibration and rectification (`lib/calib.py`), SGBM depth (`lib/stereo.py`), forward/inverse kinematics (`lib/kin.py`), cameras (`lib/cam.py`), the arm (`lib/robot.py`), ArUco bins (`lib/markers.py`) and the bin drop of `6_pick.py` are reused. The screw classifier and screw-radius grasp heuristic are not used for general objects. Existing screw scripts are unchanged.
+Existing stereo calibration and rectification (`lib/calib.py`), SGBM depth (`lib/stereo.py`), forward/inverse kinematics (`lib/kin.py`), cameras (`lib/cam.py`), the arm (`lib/robot.py`), ArUco bins (`lib/markers.py`) and the bin drop shared with `6_pick.py` (`lib/pick.py`) are reused. The screw classifier and screw-radius grasp heuristic are not used for general objects. Existing screw scripts are unchanged.
 
 ## 3. Registering an object
 
@@ -123,11 +128,11 @@ For a coarse tabletop orientation, PCA/SVD of the valid base-frame XY points est
 
 Each object must have a manually taught TCP grasp height above the configured table (`robot.table_z`) before physical execution is allowed. The visible-surface XY median sets the proposed grasp XY. The jaw yaw is perpendicular to the estimated long axis; both yaw directions separated by 180° are planned and, as in `6_pick.py`, the one that turns the wrist least is kept. Poses that turn the wrist more than `robot.wrist_roll.max_dev` from `robot.wrist_roll.ref` are refused (the camera cable).
 
-Destination box, in this order: a five-joint driver pose taught with `bin --name BOX`; otherwise the ArUco-marked box of the same name in `bins.boxes` of `config.yaml`. The marker must be visible in the observation pair; its drop point comes from `lib/markers.find_bin`, and the pre-approach and drop joint angles from the `drop_poses` function of `6_pick.py` (gripper possibly tilted up to `bins.max_tilt_deg`, wrist roll fixed, drop lowered step by step down to `bins.drop_margin_min` above the marker if needed).
+Destination box, in this order: a five-joint driver pose taught with `bin --name BOX`; otherwise the ArUco-marked box of the same name in `bins.boxes` of `config.yaml`. The marker must be visible in the observation pair; its drop point comes from `lib/markers.find_bin`, and the pre-approach and drop joint angles from `lib/pick.drop_angles` / `bin_drop` / `drop_poses`, the same drop as `6_pick.py` (gripper possibly tilted up to `bins.max_tilt_deg`, wrist roll fixed, drop lowered step by step down to `bins.drop_margin_min` above the marker if needed).
 
-The planner builds a pre-approach 5 cm above the grasp by default (`--approach`), samples the vertical descent in 15 segments, reverses that descent for lifting, returns through the observation pose, goes down to the bin drop, opens the gripper, comes back up and returns to observation. `lib/kin.ik` and its base/driver conventions are reused. The planner explicitly checks endpoint position, approach-axis and yaw residuals, because `lib/kin.ik` only warns about yaw error.
+The planner (`lib/pick.plan_pick`, after the checks of `lib/objects.grasp_target`) builds a pre-approach 5 cm above the grasp by default (`objects.approach`, `--approach`), samples the vertical descent in 15 segments, reverses that descent for lifting, returns through the observation pose, goes down to the bin drop, opens the gripper, comes back up and returns to observation. `lib/kin.ik` and its base/driver conventions are reused. The planner explicitly checks endpoint position, approach-axis and yaw residuals, because `lib/kin.ik` only warns about yaw error.
 
-All waypoints and interpolation samples at no more than 0.1° maximum joint spacing are checked against joint limits and the TCP workspace (`lib/robot.check_q`) before a command is sent. Execution uses 10°/s maximum requested speed, `lib/robot.move_q` with its per-step workspace check, and no settle correction (`correct=False`), because the correction's added commands bypass the path checks. After each segment the measured joints must be within 3° of the target (the warning level used by `6_pick.py`, since the loaded arm stops short of its setpoint); otherwise execution stops before the next motion. This threshold must be assessed on hardware.
+All waypoints and interpolation samples at no more than 0.1° maximum joint spacing (`objects.path_step_deg`) are checked against joint limits and the TCP workspace (`lib/pick.validate_path`, `lib/robot.check_q`) before a command is sent. Execution (`lib/pick.execute_pick`) uses 10°/s maximum requested speed (`objects.speed_deg_s`), `lib/robot.move_q` with its per-step workspace check, and no settle correction (`correct=False`), because the correction's added commands bypass the path checks. After each segment the measured joints must be within 3° of the target (`objects.max_tracking_deg`; the warning level used by `6_pick.py`, since the loaded arm stops short of its setpoint); otherwise execution stops before the next motion. This threshold must be assessed on hardware.
 
 Offline commands never move the robot. `live` without `--execute` only reads cameras. `live --execute --target NAME` requires explicit CONNECT and PICK prompts. It permits one target per invocation, saves the proposed plan, recaptures the scene after operator review, rejects a target that moves more than 3 mm, and rejects a robot pose change over 0.5°. Supporting the arm is requested before torque is disconnected.
 
@@ -135,7 +140,7 @@ These checks are not whole-arm collision detection. They do not verify object cl
 
 ## 9. Validation and observed results
 
-Fifteen unittest cases pass locally (`python tests/test_objects.py`; also collected by pytest). The fourteen original cases were ported to `lib/objects.py`, the simulated arm of `lib/robot.py` and a stand-in kinematics; the fifteenth checks bin selection (taught pose, then configured ArUco box). The rest of this paragraph describes the original run.
+Twenty-one test functions pass locally, in the pytest style of the other tests and also runnable without pytest: ten recognition/localization tests (`python tests/test_objects.py`, including the object grasp checks of `lib/objects.grasp_target`) and eleven grasp/drop/path tests of `lib/pick.py` with the simulated arm of `lib/robot.py` and a stand-in kinematics (`python tests/test_pick.py`: wrist-roll wrap-around and yaw choice, path checks, direct-path clearance, execution without settle correction, tracking-error stop, stale pose, full planning/execution, bin selection, drop lowering). The rest of this paragraph describes the original run.
 
 Fourteen new unittest cases pass locally. They cover library persistence, rotated/translated matching, unknown rejection, visually identical-object ambiguity, multiple references per identity, empty/two-object segmentation, invalid masks and encoder mismatches, metric coordinate transforms, insufficient stereo support, invalid transforms, combined recognition/localization, joint limits, intermediate-path violations, full simulated planning/execution, correction-setting restoration and stale-pose rejection.
 
@@ -167,6 +172,7 @@ The unit tests need only NumPy/OpenCV. The demo and the phone-photo check also n
 
 ```sh
 python tests/test_objects.py
+python tests/test_pick.py
 python tools/demo_object_sorting.py
 python tools/phone_recognition.py
 ```

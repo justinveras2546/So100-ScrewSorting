@@ -19,8 +19,11 @@ trajet (points et interpolation) est vérifié avant le premier mouvement : but�
 (robot.check_q), rotation du poignet (robot.wrist_roll). Pince verticale, mors en travers de
 l'axe principal de l'objet, descente verticale à la hauteur apprise, remontée, retour à la pose
 d'observation, dépose, retour. Bac : pose apprise avec `bin`, sinon le marqueur ArUco du bac
-de même nom dans bins.boxes (config.yaml), vu dans la paire d'observation, et la dépose de
-6_pick.py (pince éventuellement inclinée, poignet sans rotation).
+de même nom dans bins.boxes (config.yaml), vu dans la paire d'observation, et la même dépose
+que 6_pick.py (lib/pick.py : pince éventuellement inclinée, poignet sans rotation).
+
+Réglages par défaut (bibliothèque, modèle, seuils, vitesse...) : section `objects` de
+config.yaml ; les options --xxx les remplacent pour un lancement.
 
 Exemples :
   python 7_sort_objects.py teach --name gourde --bin A --image ref.png --background vide.png --grasp-height-mm 8
@@ -29,202 +32,71 @@ Exemples :
 """
 
 import argparse
-import importlib
 import json
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
 
-from lib import calib, cam, files, kin, markers, objects, robot, stereo
-from lib.geom import make_T, rot_z
-
-STEP_DEG = .1          # pas max d'interpolation pour la vérification du trajet (deg)
-SPEED = 10.0           # vitesse articulaire de la prise (deg/s)
-MAX_TRACKING = 3.0     # écart max (deg) consigne / position lue après chaque mouvement
-                       #   (6_pick.py prévient au-delà de 3° : le bras s'arrête avant la consigne sous son poids)
+from lib import calib, cam, files, kin, objects, pick, robot, stereo
 
 
-# ======================================================================
-# Planification et exécution d'une prise
-# ======================================================================
-def validate_path(bot: dict, waypoints) -> None:
-    """Vérifie chaque point ET l'interpolation entre points AVANT tout mouvement :
-    butées articulaires et workspace du TCP (pas de détection de collision du bras entier)."""
-    lo, hi = kin.bounds_deg(bot["kin"])
-    qs = [np.asarray(q, float) for q in waypoints]
-    if any(q.shape != (5,) or not np.isfinite(q).all() for q in qs):
-        raise ValueError("Cinq angles driver finis attendus par point")
-    for q in qs:
-        if np.any(q < lo) or np.any(q > hi):
-            raise ValueError("Butée articulaire dépassée")
-        robot.check_q(bot, q)
-    for a, b in zip(qs, qs[1:]):
-        # au moins aussi fin que l'exécution (10°/s à 30 Hz), points intermédiaires compris
-        n = max(2, int(np.ceil(np.max(abs(b - a)) / STEP_DEG)) + 1)
-        for t in np.linspace(0, 1, n):
-            robot.check_q(bot, a + (b - a) * t)
-
-
-def roll_dev(q, roll_ref: float) -> float:
-    """Rotation du poignet (deg) par rapport à sa position de référence (câble de la caméra)."""
-    return abs((q[4] - roll_ref + 180.0) % 360.0 - 180.0)
-
-
-def plan_pick(bot: dict, result: dict, lib: dict, q_obs, table_z: float, drop: list, approach: float = .05,
-              roll_ref: float = 100.0, roll_max: float = 90.0) -> dict:
-    """Trajet articulaire complet d'une prise ; `drop` = angles jusqu'au point de dépose
-    ([pose du bac] ou [pré-approche, dépose]). ValueError si aucun trajet n'est valide."""
-    if not result.get("name") or not result.get("localization"):
-        raise ValueError("Reconnaissance et position doivent toutes deux avoir réussi")
-    loc = result["localization"]
-    if loc["base_xyz_m"] is None:
-        raise ValueError("Transformation caméra -> base nécessaire pour saisir")
-    obj = lib["data"]["objects"][result["name"]]
-    height = obj.get("grasp_height_mm")
-    if height is None:
-        raise ValueError("Apprendre une hauteur de saisie (teach --grasp-height-mm) avant une prise réelle")
-    if not drop:
-        raise ValueError("Pose de dépose du bac inconnue")
-    xyz = np.array(loc["base_xyz_m"], float)
-    # la surface visible doit correspondre à un objet posé sur la table (pas de rayon de vis supposé)
-    if not table_z - .003 <= xyz[2] <= table_z + .15:
-        raise ValueError("Hauteur de l'objet incohérente avec la table calibrée")
-    z = table_z + height / 1000
-    if z < bot["z_min"] or z > xyz[2] + .005:
-        raise ValueError("Hauteur de saisie apprise hors de l'objet ou sous la table")
-    axis = np.array(loc["axis_base"])
-    yaw = np.degrees(np.arctan2(axis[1], axis[0])) + 90  # mors en travers de l'axe principal
-    k_, q0 = bot["kin"], np.asarray(q_obs, float)
-    drop = [np.asarray(q, float) for q in drop]
-    plans, failures = [], []
-    for angle in (yaw, yaw + 180):
-        try:
-            pre = make_T(rot_z(angle), [xyz[0], xyz[1], z + approach])
-            grasp = make_T(rot_z(angle), [xyz[0], xyz[1], z])
-            qp = kin.ik(k_, pre, q_init=q0)
-            # descente échantillonnée en cartésien : à peu près verticale
-            descent, last = [], qp
-            for zz in np.linspace(z + approach, z, 16)[1:]:
-                last = kin.ik(k_, make_T(rot_z(angle), [xyz[0], xyz[1], zz]), q_init=last)
-                descent.append(last)
-            # kin.ik ne fait que prévenir pour le lacet : erreur complète imposée ici
-            for q, target in ((qp, pre), (descent[-1], grasp)):
-                e_pos, e_axis, e_yaw = kin._pose_errors(k_, q, target[:3, 3], kin._yaw_dir(k_, target))
-                if e_pos > .002 or e_axis > 2 or e_yaw > 5:
-                    raise ValueError("Résidu de l'IK (position / orientation) hors tolérance")
-            dev = max(roll_dev(q, roll_ref) for q in [qp, *descent])
-            if dev > roll_max:
-                raise ValueError(f"poignet tourné de {dev:.0f}° (max robot.wrist_roll.max_dev = {roll_max:.0f}°)")
-            path = [q0, qp, *descent, *descent[-2::-1], qp, q0, *drop, *drop[-2::-1], q0]
-            validate_path(bot, path)
-            plans.append((dev, {"object": result["name"], "bin": obj["bin"], "q_observation": q0.tolist(),
-                                "q_pre": qp.tolist(), "descent": [q.tolist() for q in descent],
-                                "drop": [q.tolist() for q in drop], "grasp_xyz_m": grasp[:3, 3].tolist(),
-                                "open_value": obj["open_value"], "path": [q.tolist() for q in path]}))
-        except (ValueError, RuntimeError) as e:  # IKError et SafetyError sont des RuntimeError
-            failures.append(str(e))
-    if not plans:
-        raise ValueError("Aucun trajet de prise valide : " + "; ".join(failures))
-    return min(plans, key=lambda p: p[0])[1]  # des deux lacets, celui qui tourne le moins le poignet
-
-
-def execute_pick(bot: dict, plan: dict, max_tracking: float = MAX_TRACKING) -> None:
-    """Exécute un plan relu : seulement après nouvelle prise de vue et confirmation de l'opérateur."""
-    if np.max(abs(robot.read_q(bot) - plan["q_observation"])) > .5:
-        raise ValueError("Le bras a bougé depuis l'observation : reprendre la scène")
-    validate_path(bot, plan["path"])
-
-    def move(q):
-        # correct=False : la correction statique enverrait des consignes non vérifiées par validate_path
-        robot.move_q(bot, q, speed_deg_s=SPEED, check=True, correct=False)
-        err = np.max(abs(robot.read_q(bot) - np.asarray(q, float)))
-        if err > max_tracking:
-            raise RuntimeError(f"Écart de suivi {err:.1f}° > {max_tracking}° : arrêt avant le mouvement suivant")
-
-    robot.gripper(bot, plan["open_value"])
-    move(plan["q_pre"])
-    for q in plan["descent"]:
-        move(q)
-    robot.gripper(bot, bot["grip_closed"])
-    for q in plan["descent"][-2::-1]:
-        move(q)
-    move(plan["q_pre"])
-    move(plan["q_observation"])
-    for q in plan["drop"]:
-        move(q)
-    robot.gripper(bot, bot["grip_open"])
-    for q in plan["drop"][-2::-1]:
-        move(q)
-    move(plan["q_observation"])
-
-
-def drop_sequence(lib: dict, bin_name: str, bot: dict, cfg: dict, img_l, img_r, q, cal: dict, offset) -> list:
-    """Angles jusqu'au point de dépose du bac : pose apprise (`bin`), sinon marqueur ArUco du bac
-    bins.boxes.<bac> vu dans la paire d'observation et dépose de 6_pick.py."""
-    if bin_name in lib["data"]["bins"]:
-        return [lib["data"]["bins"][bin_name]]
-    rcfg, bcfg = cfg["robot"], cfg.get("bins") or {}
-    if bin_name not in (bcfg.get("boxes") or {}):
-        raise ValueError(f"Bac « {bin_name} » : ni pose apprise (bin --name {bin_name}), ni marqueur dans bins.boxes")
-    found = markers.find_bin(img_l, q, cal, bot["kin"], cal["T_gripper_camL"], offset, bcfg, bin_name, img_r=img_r)
-    if found is None:
-        raise ValueError(f"Marqueur du bac « {bin_name} » non vu depuis la pose d'observation")
-    pick6 = importlib.import_module("6_pick")  # dépose de l'étape 6 (pince inclinée, poignet fixe)
-    wcfg = rcfg.get("wrist_roll") or {}
-    args = SimpleNamespace(table_ref=float(rcfg.get("table_z", 0.046)), roll_ref=float(wcfg.get("ref", 100.0)),
-                           drop_tilt=float(bcfg.get("max_tilt_deg", 45.0)))
-    z_floor = found["drop"][2] + float(bcfg.get("drop_margin_min", 0.02))
-    poses = pick6.drop_poses(bot, found, args, float(bcfg.get("approach", 0.05)), z_floor, q)
-    if poses is None:
-        raise ValueError(f"Bac « {bin_name} » hors d'atteinte")
-    return list(poses)
-
-
-# ======================================================================
-# Commandes
-# ======================================================================
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--library", default="data/object_library.json")
-    ap.add_argument("--model", default="facebook/dinov2-small", help="modèle DINOv2 du cache local")
+    ap.add_argument("--library", default=None, help="bibliothèque JSON (défaut : objects.library)")
+    ap.add_argument("--model", default=None, help="modèle DINOv2 du cache local (défaut : objects.model)")
     ap.add_argument("--config", default=None)
     sub = ap.add_subparsers(dest="command", required=True)
     teach = sub.add_parser("teach", help="ajoute une référence ; recommencer pour d'autres vues")
-    teach.add_argument("--name", required=True)
-    teach.add_argument("--bin", required=True)
-    teach.add_argument("--image", required=True)
+    teach.add_argument("--name", required=True, help="nom de l'objet (lettres, chiffres, _ ou -)")
+    teach.add_argument("--bin", required=True, help="bac de l'objet (pose apprise avec bin, ou bins.boxes)")
+    teach.add_argument("--image", required=True, help="photo de l'objet seul")
     masks = teach.add_mutually_exclusive_group(required=True)
     masks.add_argument("--mask", help="PNG binaire : objet blanc, fond noir")
     masks.add_argument("--background", help="scène vide prise de la même pose")
-    teach.add_argument("--grasp-height-mm", type=float)
-    teach.add_argument("--open-value", type=float, default=30)
+    teach.add_argument("--grasp-height-mm", type=float,
+                       help="hauteur du TCP au-dessus de la table à la saisie (mm), obligatoire pour une prise")
+    teach.add_argument("--open-value", type=float, default=None,
+                       help="ouverture de pince avant la descente (0-100, défaut : objects.open_value)")
     box = sub.add_parser("bin", help="pose de dépose sûre déjà mesurée, en angles driver (deg)")
-    box.add_argument("--name", required=True)
-    box.add_argument("--joints", type=float, nargs=5, required=True)
+    box.add_argument("--name", required=True, help="nom du bac")
+    box.add_argument("--joints", type=float, nargs=5, required=True, help="angles driver de la pose de dépose (deg)")
     for command in ("scan", "live"):
         p = sub.add_parser(command, help="paire enregistrée, aucun moteur" if command == "scan" else
                            "caméras ; --execute --target NOM : une prise supervisée")
-        p.add_argument("--background", required=True)
-        p.add_argument("--out", default="outputs/objects")
-        p.add_argument("--threshold", type=float, default=objects.THRESHOLD)
-        p.add_argument("--margin", type=float, default=objects.MARGIN)
-        p.add_argument("--difference", type=float, default=30)
-        p.add_argument("--min-area", type=int, default=400)
+        p.add_argument("--background", required=True, help="image gauche de la scène vide, même pose")
+        p.add_argument("--out", default="outputs/objects", help="dossier de objects.json, objects.png (et plan.json)")
+        p.add_argument("--threshold", type=float, default=None, help="score min (défaut : objects.threshold)")
+        p.add_argument("--margin", type=float, default=None,
+                       help="écart min avec le deuxième objet (défaut : objects.margin)")
+        p.add_argument("--difference", type=float, default=None,
+                       help="seuil de différence avec la scène vide (défaut : objects.difference)")
+        p.add_argument("--min-area", type=int, default=None,
+                       help="aire min d'un objet en px (défaut : objects.min_area)")
         if command == "scan":
             p.add_argument("--calibration", default=None, help="stéréo .npz (défaut : calib.stereo de la config)")
-            p.add_argument("--left", required=True)
-            p.add_argument("--right", required=True)
+            p.add_argument("--left", required=True, help="image gauche")
+            p.add_argument("--right", required=True, help="image droite")
             p.add_argument("--transform", help="JSON 4x4 T_base_camL de CETTE pose de prise de vue")
-            p.add_argument("--offset-mm", type=float, nargs=3, default=[0, 0, 0])
+            p.add_argument("--offset-mm", type=float, nargs=3, default=[0, 0, 0],
+                           help="correction ajoutée aux positions dans le repère base (mm)")
         else:
-            p.add_argument("--execute", action="store_true")
-            p.add_argument("--target", help="obligatoire avec --execute")
-            p.add_argument("--approach", type=float, default=.05, help="pré-approche au-dessus de la saisie (m)")
+            p.add_argument("--execute", action="store_true", help="une prise réelle (confirmations CONNECT et PICK)")
+            p.add_argument("--target", help="objet à saisir, obligatoire avec --execute")
+            p.add_argument("--approach", type=float, default=None,
+                           help="pré-approche au-dessus de la saisie (m, défaut : objects.approach)")
             p.add_argument("--fake", action="store_true", help="bras simulé")
             p.add_argument("--images", default=None, help="dossier de paires (left/, right/) à la place des caméras")
     args = ap.parse_args()
-    lib = objects.load_library(files.resolve(args.library), objects.load_encoder(args.model))
+
+    cfg = files.load_config(args.config)
+    ocfg = cfg.get("objects") or {}
+
+    def opt(value, key, default):
+        """Option de la ligne de commande, sinon objects.<key> de la config, sinon default."""
+        return value if value is not None else ocfg.get(key, default)
+
+    lib = objects.load_library(files.resolve(opt(args.library, "library", "data/object_library.json")),
+                               objects.load_encoder(opt(args.model, "model", "facebook/dinov2-small")))
 
     if args.command == "teach":
         im = objects.image(files.resolve(args.image))
@@ -235,7 +107,7 @@ def main() -> None:
             if len(found) != 1:
                 raise SystemExit(f"Il faut exactement un objet ({len(found)} trouvé(s)) : donner un masque (--mask)")
             mask = found[0]
-        objects.teach(lib, args.name, args.bin, im, mask, args.grasp_height_mm, args.open_value)
+        objects.teach(lib, args.name, args.bin, im, mask, args.grasp_height_mm, opt(args.open_value, "open_value", 30))
         print(f"{args.name} : {len(lib['data']['objects'][args.name]['references'])} référence(s)")
         return
     if args.command == "bin":
@@ -246,18 +118,22 @@ def main() -> None:
         print("Pose du bac enregistrée ; atteignabilité et workspace sont vérifiés à la planification")
         return
 
-    cfg = files.load_config(args.config)
+    threshold = opt(args.threshold, "threshold", objects.THRESHOLD)
+    margin = opt(args.margin, "margin", objects.MARGIN)
+    difference = opt(args.difference, "difference", 30.0)
+    min_area = opt(args.min_area, "min_area", 400)
     if args.command == "scan" and args.calibration:
         cal = files.load_npz(args.calibration)
     else:
         cal = calib.load(cfg, hand_eye=args.command == "live")
-    depth = stereo.make_depth(cal, .10, .60, method=(cfg.get("vision") or {}).get("matcher", "sgbm"))
+    depth = stereo.make_depth(cal, float(ocfg.get("z_min", 0.10)), float(ocfg.get("z_max", 0.60)),
+                              method=(cfg.get("vision") or {}).get("matcher", "sgbm"))
     bg = objects.image(files.resolve(args.background))
     out = files.resolve(args.out)
 
     def analyse(left, right, T=None, offset=None):
-        rows, overlay = objects.analyse_objects(depth, lib, left, right, bg, T, offset, args.threshold,
-                                                args.margin, args.min_area, args.difference)
+        rows, overlay = objects.analyse_objects(depth, lib, left, right, bg, T, offset, threshold, margin,
+                                                min_area, difference)
         out.mkdir(parents=True, exist_ok=True)
         (out / "objects.json").write_text(json.dumps(rows, indent=2, allow_nan=False), encoding="utf-8")
         if not cv2.imwrite(str(out / "objects.png"), overlay):
@@ -283,8 +159,11 @@ def main() -> None:
     rcfg = cfg["robot"]
     X = cal["T_gripper_camL"]
     offset = np.asarray(rcfg.get("vision_offset_mm", (0, 0, 0)), float) / 1000
-    table_z = float(rcfg.get("table_z", 0.046))
-    wcfg = rcfg.get("wrist_roll") or {}
+    lim = pick.limits(rcfg, cfg.get("bins") or {})
+    approach = opt(args.approach, "approach", 0.05)
+    speed = float(ocfg.get("speed_deg_s", 10.0))
+    max_tracking = float(ocfg.get("max_tracking_deg", pick.MAX_TRACKING))
+    step = float(ocfg.get("path_step_deg", pick.STEP_DEG))
     # pas de mouvement automatique vers une pose d'observation : la caméra doit voir comme la scène vide
     if input("Le bras va être connecté. Tenez-le, dégagez la zone et tapez CONNECT : ").strip() != "CONNECT":
         return
@@ -297,9 +176,13 @@ def main() -> None:
             targets = [r for r in rows if r["name"] == args.target and r["localization"]]
             if len(targets) != 1:
                 raise SystemExit(f"Il faut exactement une cible « {args.target} » reconnue et située ({len(targets)})")
-            drop = drop_sequence(lib, targets[0]["bin"], bot, cfg, left, right, q, cal, offset)
-            plan = plan_pick(bot, targets[0], lib, q, table_z, drop, args.approach,
-                             float(wcfg.get("ref", 100.0)), float(wcfg.get("max_dev", 90.0)))
+            target = targets[0]
+            drop = pick.drop_angles(target["bin"], lib["data"]["bins"], bot, cfg, left, right, q, cal, offset)
+            xyz, axis, z = objects.grasp_target(lib, target, lim["table_z"], bot["z_min"])
+            open_value = lib["data"]["objects"][target["name"]]["open_value"]
+            plan = {"object": target["name"], "bin": target["bin"],
+                    **pick.plan_pick(bot, xyz, axis, z, q, drop, open_value, approach, lim["roll_ref"],
+                                     lim["roll_max"], step_deg=step)}
             (out / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
             print(json.dumps(plan, indent=2))
             if input("Relire objects.png et plan.json, ne rien bouger. Tapez PICK pour exécuter : ").strip() != "PICK":
@@ -309,9 +192,9 @@ def main() -> None:
             fresh = analyse(left2, right2, T, offset)
             matches = [r for r in fresh if r["name"] == args.target and r["localization"]]
             if len(matches) != 1 or np.linalg.norm(np.array(matches[0]["localization"]["base_xyz_m"])
-                                                   - targets[0]["localization"]["base_xyz_m"]) > .003:
+                                                   - target["localization"]["base_xyz_m"]) > .003:
                 raise SystemExit("La scène a changé après la relecture : relancer")
-            execute_pick(bot, plan)
+            pick.execute_pick(bot, plan, speed, max_tracking, step)
         finally:
             if not args.fake:
                 input("TENEZ LE BRAS : le couple va être coupé. Entrée quand il est soutenu...")

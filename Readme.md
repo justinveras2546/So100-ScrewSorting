@@ -6,7 +6,7 @@ mesurer en millimètres et la saisir.
 ## Organisation
 
 ```
-config.yaml            toute la configuration (caméras, mire, vision, main-oeil, robot)
+config.yaml            toute la configuration (caméras, mire, vision, bacs, objets, main-oeil, robot)
 calib/                 fichiers produits par les étapes 2 à 4
 lib/                   fonctions partagées, sans classes
   cam.py               caméras USB ou dossier de paires
@@ -17,6 +17,7 @@ lib/                   fonctions partagées, sans classes
   measure.py           plan de table, longueur, largeurs, point de saisie
   kin.py               FK / IK, caméra -> base, look_at
   robot.py             bras LeRobot ou simulé, mouvements, pince, garde-fous
+  pick.py              saisie verticale, dépose dans un bac, vérification des trajets (6 et 7)
   objects.py           objets appris par photos : DINOv2, scène vide, position stéréo
   geom.py, files.py, ui.py
 0_make_board.py ... 6_pick.py   un script par étape, dans l'ordre d'utilisation
@@ -54,17 +55,19 @@ scène vide prise de la même pose. Détails, choix et limites : `docs/OBJECT_SO
 ```
 pip install -e ".[recognition]"
 python tools/download_object_encoder.py      # une fois : DINOv2 en cache local
-python tests/test_objects.py                 # logique, sans modèle ni matériel
+python tests/test_objects.py                 # reconnaissance et position, sans modèle ni matériel
+python tests/test_pick.py                    # prise et dépose, bras simulé
 python tools/phone_recognition.py            # DINOv2 sur data/phone_objects + contrôle de la règle
 python tools/demo_object_sorting.py          # chaîne stéréo complète sur une paire de synthèse
 ```
 
-Un objet n'est nommé que si son score atteint 0,45 et dépasse le deuxième objet de 0,35
-(`THRESHOLD` / `MARGIN` de `lib/objects.py`, `--threshold` / `--margin`). `scan` et `live`
-sans `--execute` ne bougent jamais le bras. `live --execute --target NOM` fait une seule prise :
-confirmations CONNECT et PICK, trajet entier vérifié avant le premier mouvement, scène reprise
-avant d'exécuter. Bac : pose apprise avec `bin`, sinon le marqueur ArUco du bac de même nom dans
-`bins.boxes` et la dépose de `6_pick.py`.
+Réglages dans la section `objects` de `config.yaml`. Un objet n'est nommé que si son score
+atteint 0,45 et dépasse le deuxième objet de 0,35 (`objects.threshold` / `objects.margin`,
+`--threshold` / `--margin`). `scan` et `live` sans `--execute` ne bougent jamais le bras.
+`live --execute --target NOM` fait une seule prise : confirmations CONNECT et PICK, trajet entier
+vérifié avant le premier mouvement, scène reprise avant d'exécuter. Bac : pose apprise avec `bin`,
+sinon le marqueur ArUco du bac de même nom dans `bins.boxes` et la même dépose que `6_pick.py`
+(`lib/pick.py`).
 
 ## Ajouter une méthode
 

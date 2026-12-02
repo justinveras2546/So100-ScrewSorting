@@ -66,10 +66,16 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default="data/phone_objects")
     ap.add_argument("--out", default="outputs/phone_recognition")
-    ap.add_argument("--model", default="facebook/dinov2-small")
-    ap.add_argument("--threshold", type=float, default=objects.THRESHOLD)
-    ap.add_argument("--margin", type=float, default=objects.MARGIN)
+    ap.add_argument("--model", default=None, help="modèle DINOv2 du cache local (défaut : objects.model)")
+    ap.add_argument("--threshold", type=float, default=None, help="score min (défaut : objects.threshold)")
+    ap.add_argument("--margin", type=float, default=None,
+                    help="écart min avec le deuxième objet (défaut : objects.margin)")
+    ap.add_argument("--config", default=None)
     args = ap.parse_args()
+    ocfg = files.load_config(args.config).get("objects") or {}
+    args.model = args.model or ocfg.get("model", "facebook/dinov2-small")
+    args.threshold = args.threshold if args.threshold is not None else ocfg.get("threshold", objects.THRESHOLD)
+    args.margin = args.margin if args.margin is not None else ocfg.get("margin", objects.MARGIN)
     data, out = files.resolve(args.data), files.resolve(args.out)
     out.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((data / "reference_manifest.json").read_text())
@@ -104,7 +110,7 @@ def main() -> None:
                          "per_object": {n: {"score": s, "reference": f} for n, s, f in ranked}})
             x, y, w, h = rect
             colour = (0, 190, 0) if accepted and best == expected else (0, 140, 255)
-            label = f"{best if accepted else 'UNKNOWN'} | best {best}: {score:.3f}"
+            label = f"{best if accepted else 'INCONNU'} | meilleur {best}: {score:.3f}"
             cv2.rectangle(overlay, (x, y), (x + w, y + h), colour, 3)
             cv2.putText(overlay, label, (x, max(25, y - 12)), cv2.FONT_HERSHEY_SIMPLEX, .65, (0, 0, 0), 4)
             cv2.putText(overlay, label, (x, max(25, y - 12)), cv2.FONT_HERSHEY_SIMPLEX, .65, colour, 2)
@@ -139,8 +145,8 @@ def main() -> None:
     (out / "results.json").write_text(json.dumps(payload, indent=2, allow_nan=False))
     for mode, rows in scene_results.items():
         for r in rows:
-            print(f"{mode:20s} {r['expected']:10s} -> {r['accepted_identity'] or 'UNKNOWN':10s} "
-                  f"score {r['score']:.3f} margin {r['margin']:.3f}")
+            print(f"{mode:20s} {r['expected']:10s} -> {r['accepted_identity'] or 'INCONNU':10s} "
+                  f"score {r['score']:.3f} écart {r['margin']:.3f}")
     print(json.dumps(summary, indent=1))
 
 

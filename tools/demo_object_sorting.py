@@ -27,7 +27,9 @@ from lib import calib, files, objects, stereo  # noqa: E402
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="outputs/object_demo")
+    ap.add_argument("--config", default=None)
     args = ap.parse_args()
+    ocfg = files.load_config(args.config).get("objects") or {}
     out = files.resolve(args.out)
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(7)
@@ -56,7 +58,7 @@ def main() -> None:
     calib.save_stereo(out / "calibration.npz", cal)
     # bibliothèque propre à la démo : repart de zéro à chaque lancement
     (out / "library.json").unlink(missing_ok=True)
-    lib = objects.load_library(out / "library.json")
+    lib = objects.load_library(out / "library.json", objects.load_encoder(ocfg.get("model", "facebook/dinov2-small")))
     for name, box, mask in masks:
         ref = bg.copy()
         ref[mask] = left[mask]

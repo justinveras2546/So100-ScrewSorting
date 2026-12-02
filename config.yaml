@@ -98,6 +98,26 @@ bins:
       drop_height: null             # m au-dessus de la table pour forcer la hauteur ; null = marqueur + drop_margin
 
 # ----------------------------------------------------------------------------------------
+# Objets appris par photos (7_sort_objects.py, lib/objects.py, lib/pick.py). Un bac est une
+# pose apprise (7_sort_objects.py bin) ou, à défaut, l'entrée de même nom de bins.boxes.
+# ----------------------------------------------------------------------------------------
+objects:
+  library: data/object_library.json  # références et bacs appris (JSON)
+  model: facebook/dinov2-small       # DINOv2 du cache local (tools/download_object_encoder.py)
+  threshold: 0.45      # score min pour nommer un objet, et écart min avec le deuxième objet :
+  margin: 0.35         #   réglés sur les photos de téléphone (tools/phone_recognition.py, 02/12)
+  difference: 30       # seuil de différence avec la scène vide (niveaux de gris 0-255)
+  min_area: 400        # px, aire min d'un objet
+  z_min: 0.10          # m, plage de profondeur de la stéréo
+  z_max: 0.60
+  open_value: 30       # ouverture de pince avant la descente (0-100), par défaut de teach
+  approach: 0.05       # m, pré-approche au-dessus de la saisie
+  speed_deg_s: 10.0    # vitesse articulaire de la prise (6_pick.py : 30)
+  max_tracking_deg: 3.0  # écart max consigne / position lue après chaque mouvement, sinon arrêt
+                         #   (6_pick.py prévient au-delà de 3° : le bras s'arrête avant la consigne sous son poids)
+  path_step_deg: 0.1   # pas max d'interpolation pour la vérification du trajet avant tout mouvement
+
+# ----------------------------------------------------------------------------------------
 # Calibration main-oeil (lib/calib.py, HAND_EYE)
 # ----------------------------------------------------------------------------------------
 hand_eye:
