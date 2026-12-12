@@ -12,3 +12,4 @@ dist/
 *.rrd
 data/picks/*.png
 urdf/assets/
+*.rr

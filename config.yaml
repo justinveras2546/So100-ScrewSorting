@@ -78,7 +78,7 @@ vision:
 # ----------------------------------------------------------------------------------------
 bins:
   dictionary: DICT_4X4_50
-  marker_size: 0.0376       # m, côté du carré noir extérieur (mesuré : 37,6 mm)
+  marker_size: 0.0376       # m, côté du carré noir par défaut (bac sans marker_size)
   drop_margin: 0.05         # m, dépose à cette hauteur au-dessus du marqueur (collé sur le dessus du bac) ; 2 cm : trop bas (02/12)
   max_tilt_deg: 45.0        # inclinaison max de la pince pour la dépose : penchée, elle monte plus haut et plus loin
                             #   que verticale (~8 cm max au-dessus de la table, 22 cm de l'axe)
@@ -88,14 +88,30 @@ bins:
   # z = table_z) depuis view_distance pour le chercher. null = dépose à la pose d'observation.
   view_xy: null
   view_distance: 0.26
+  # Un bac par marqueur, la clé est l'id ArUco (entier) : c'est l'identifiant passé à
+  # 7_sort.py --bins. Par bac : marker_size (m, côté du carré noir ; défaut : bins.marker_size),
+  # offset_mm (centre de l'ouverture dans le repère du marqueur), drop_height (m au-dessus de
+  # la table pour forcer la hauteur de dépose ; null = marqueur + drop_margin), view_xy
+  # (facultatif : point visé pour chercher ce bac s'il n'est pas dans la vue large).
+  # Nouveau bac : coller un marqueur DICT_4X4_50, l'ajouter ici, régler offset_mm avec
+  # tools/check_bin.py (la croix doit tomber au centre de l'ouverture).
   boxes:
-    vis:
-      id: 3
-      # centre de l'ouverture dans le repère marqueur : 37,6/2 + 1 (bord marqueur -> ouverture)
-      # + 89/2 (ouverture 105 x 89 mm, 89 dans l'axe marqueur -> ouverture) = 64,3 mm selon -x
-      # (sens vérifié sur le vrai bac le 02/12 avec tools/check_bin.py)
+    3:  # grand bac blanc, marqueur sur le rabat à droite de l'ouverture
+      marker_size: 0.0376
+      # 37,6/2 + 1 (bord marqueur -> ouverture) + 89/2 (ouverture 105 x 89 mm, 89 dans l'axe
+      # marqueur -> ouverture) = 64,3 mm selon -x (vérifié sur le vrai bac le 02/12 avec check_bin)
       offset_mm: [-64.3, 0.0, 0.0]
-      drop_height: null             # m au-dessus de la table pour forcer la hauteur ; null = marqueur + drop_margin
+      drop_height: null
+    1:  # petit bac noir (marqué « 2 » au stylo), marqueur sur le couvercle, imprimé tête en bas
+      marker_size: 0.040              # À MESURER (côté du carré noir)
+      # ouverture côté -y du motif (photo du 09/12) ; ~75 mm estimés sur la photo : À VÉRIFIER (check_bin)
+      offset_mm: [0.0, -75.0, 0.0]
+      drop_height: null
+    2:  # petit bac noir (marqué « 1 » au stylo), marqueur sur le couvercle
+      marker_size: 0.040              # À MESURER
+      # ouverture côté +y du motif (photo du 09/12) ; ~75 mm estimés sur la photo : À VÉRIFIER (check_bin)
+      offset_mm: [0.0, 75.0, 0.0]
+      drop_height: null
 
 # ----------------------------------------------------------------------------------------
 # Calibration main-oeil (lib/calib.py, HAND_EYE)
@@ -149,6 +165,13 @@ robot:
                      #   mobile balaie un grand arc en se fermant, touche la table et soulève le bras
     closed: 0.0    # fermeture à fond : l'écart à la consigne quand la vis bloque les mors fait la force
     wait_s: 0.6
+    # Ouverture adaptée aux vis voisines (6_pick.py) : écart entre les bouts des mors (mm) selon
+    # la consigne, mesuré au pied à coulisse le 10/12 (tools/gripper_gap.py). Estimation URDF :
+    # 0 / 18 / 36 / 53 / 69 / 100 mm, proche sauf aux petites ouvertures.
+    gap_mm: {0: 3, 10: 12, 20: 30, 30: 50, 40: 70, 60: 98}
+    jaw_width_mm: 16.0      # largeur d'un mors le long de la vis (À MESURER)
+    jaw_thickness_mm: 6.0   # épaisseur d'un mors en travers de la vis (À MESURER)
+    clearance_mm: 2.0       # jeu gardé entre un mors et une pièce
     # Limites du moteur de la pince (registres Feetech), LeRobot impose 500 / 250 / 25 contre
     # l'échauffement : vis lâchée au premier essai (21/11). Relevées pour des prises courtes ;
     # ne pas laisser la pince serrée longtemps (le moteur chauffe).
@@ -157,7 +180,7 @@ robot:
     overload_torque: 60      # % du couple gardé en surcharge (LeRobot : 25)
 
   motion:
-    max_speed_deg_s: 45.0
+    max_speed_deg_s: 60.0  # plafond ; 6_pick.py : --transit-speed 55 pour les grands trajets, --speed 30 près des pièces
     rate_hz: 30.0
     # Les servos s'arrêtent avant la consigne sous le poids du bras (mesuré le 2026-11-21 avec
     # touch : TCP 12-16 mm sous la cible). Après chaque mouvement, la consigne est corrigée de
@@ -194,7 +217,13 @@ robot:
   # z : 5 -> 1 mm, saisie 4 mm trop haute (prises du 21/11 23:34 et 23:40, table vue à 45 mm).
   # Provisoire : à affiner avec les journaux de 6_pick.py. À remesurer si la calibration
   # main-oeil ou les offsets changent.
-  vision_offset_mm: [3.0, 6.0, 1.0]
+  # z : 1 -> 3 -> 2 mm le 10/12 (réglage à la main après le tri multi-bacs du 09/12).
+  vision_offset_mm: [3.0, 6.0, 2.0]
+  # Saisie seulement : le TCP (bout du mors FIXE, repère gripperframe) est décalé de cette
+  # distance en travers de la vis, à l'opposé du mors mobile (-x du TCP ; la charnière du mors
+  # mobile est en +x). TCP sur l'axe de la vis = mors fixe posé sur la tige (collision, tri du
+  # 09/12) ; décalé d'un rayon de tige, il descend à côté et la tige est entre les mors.
+  grasp_side_mm: 3.0
 
   # Pose de repos (bras replié, stable sans couple) : 6_pick.py y revient à la fin.
   # Relevée le 2026-11-21 sur les moteurs (deg driver).

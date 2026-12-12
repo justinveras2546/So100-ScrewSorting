@@ -2,9 +2,11 @@
 
 Affiche en continu l'image gauche avec les marqueurs (axes x rouge, y vert), le point de
 dépose de chaque bac projeté (croix magenta, hauteur de dépose en jaune) et ses coordonnées dans le repère base. Sert à régler
-bins.boxes.<classe>.offset_mm : la croix doit tomber au centre de l'ouverture du bac.
+bins.boxes.<id>.offset_mm : la croix doit tomber au centre de l'ouverture du bac.
 
   python tools/check_bin.py                       bras réel tenu sur place, caméras réelles
+  python tools/check_bin.py --free                couple coupé : on promène la caméra à la main au-dessus
+                                                  des bacs ; [espace] donne leur view_xy pour la config
   python tools/check_bin.py --fake --q 19 -40 -6 100 102 --images DOSSIER   simulation
   [q] quitte, [espace] affiche les coordonnées dans le terminal
 """
@@ -24,12 +26,15 @@ from lib.geom import make_T  # noqa: E402
 
 def bins_overlay(img_l, img_r, q, cal, k_, X, offset, bcfg, table_z, pan_xy):
     """Paire annotée (gauche | droite) et liste des bacs trouvés (dicts de markers.find_bin)."""
-    dico, size = bcfg.get("dictionary", "DICT_4X4_50"), bcfg["marker_size"]
+    dico, size = bcfg.get("dictionary", "DICT_4X4_50"), 0.04  # size : longueur des axes dessinés
     found_l, found_r = markers.detect(img_l, dico), markers.detect(img_r, dico)
     poses = {}  # axes dessinés à gauche : pose stéréo si le marqueur est vu des deux côtés
     for i, c in found_l.items():
-        T, err = (markers.pose_stereo(c, found_r[i], size, cal) if i in found_r else
-                  markers.pose(c, size, cal["K1"], cal["D1"], cal["model"]))
+        size_i = markers.marker_size(bcfg, i)
+        if size_i is None:  # marqueur d'aucun bac
+            continue
+        T, err = (markers.pose_stereo(c, found_r[i], size_i, cal) if i in found_r else
+                  markers.pose(c, size_i, cal["K1"], cal["D1"], cal["model"]))
         if np.isfinite(err):
             poses[i] = T
     vis_l = markers.draw(img_l, found_l, poses, cal, size)
@@ -51,8 +56,8 @@ def bins_overlay(img_l, img_r, q, cal, k_, X, offset, bcfg, table_z, pan_xy):
                 u, v = calib.project_points(pp.reshape(1, 3), np.zeros(3), np.zeros(3), K, D,
                                             cal["model"])[0].astype(int)
                 cv2.drawMarker(vis, (u, v), colour, cv2.MARKER_CROSS, 50, 4)
-        cv2.putText(vis_l, f"{kind} (id {b['id']}, {'stereo' if b['method'] == 'stéréo' else 'gauche'}) : "
-                    f"depose a {b['r_pan'] * 100:.1f} cm de l'axe", (30, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.2,
+        cv2.putText(vis_l, f"bac {kind} ({ {'stéréo': 'stereo', 'gauche seule': 'gauche', 'droite seule': 'droite'}[b['method']]}) : "
+                    f"depose a {b['r_pan'] * 100:.1f} cm de l'axe", (30, 60 * len(bins)), cv2.FONT_HERSHEY_SIMPLEX, 1.2,
                     (255, 0, 255), 3)
     return np.hstack([vis_l, vis_r]), bins
 
@@ -62,6 +67,8 @@ def main() -> None:
     ap.add_argument("--fake", action="store_true", help="bras simulé")
     ap.add_argument("--q", type=float, nargs=5, default=None, help="angles du bras simulé (deg)")
     ap.add_argument("--images", default=None, help="dossier de paires (left/, right/) à la place des caméras")
+    ap.add_argument("--free", action="store_true",
+                    help="couple coupé, bras déplacé à la main (repère les bacs hors de la vue d'observation)")
     ap.add_argument("--once", action="store_true", help="une seule image, enregistrée dans outputs/check_bin.png")
     ap.add_argument("--config", default=None)
     args = ap.parse_args()
@@ -75,7 +82,11 @@ def main() -> None:
     table_z = float(cfg["robot"].get("table_z", 0.046))
     pan_xy = np.asarray(cfg["robot"]["workspace"]["r_center"], float)[:2]
     with robot.session(cfg["robot"], args.fake) as bot, cam.source(cfg["camera"], args.images) as grab:
-        robot.hold(bot)
+        if args.free and not args.fake:
+            input("TENEZ LE BRAS : le couple va être coupé. Entrée...")
+            robot.release(bot)
+        else:
+            robot.hold(bot)
         if args.q is not None:
             if args.fake:
                 robot.write_q(bot, args.q)
@@ -103,7 +114,8 @@ def main() -> None:
                     for b in bins:
                         print(f"{b['kind']} : dépose {np.round(b['drop'] * 1000, 1)} mm (base, {b['method']}), "
                               f"à {b['r_pan'] * 100:.1f} cm de l'axe (atteignable jusqu'à ~22 cm), "
-                              f"dessus du bac à {(b['drop'][2] - table_z) * 1000:.0f} mm de la table")
+                              f"dessus du bac à {(b['drop'][2] - table_z) * 1000:.0f} mm de la table ; "
+                              f"config bins.boxes.{b['kind']}.view_xy: {np.round(b['marker'][:2], 3).tolist()}")
         finally:
             cv2.destroyAllWindows()
             if not args.fake:

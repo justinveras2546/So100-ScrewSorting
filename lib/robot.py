@@ -284,16 +284,19 @@ def move_pose(bot: dict, T_base_gripper: np.ndarray, speed_deg_s: float | None =
     return q
 
 
-def gripper(bot: dict, value: float, tol: float = 2.0, max_writes: int = 6) -> None:
+def gripper(bot: dict, value: float, tol: float = 2.0, max_writes: int = 6, wait: float | None = None) -> None:
     """Consigne de pince, répétée jusqu'à l'atteindre : LeRobot borne chaque commande à
-    max_relative_target, et une pièce saisie bloque les mors (on s'arrête quand ils ne bougent plus)."""
+    max_relative_target, et une pièce saisie bloque les mors (on s'arrête quand ils ne bougent plus).
+    wait : attente après la dernière consigne (défaut gripper.wait_s ; plus court pour une
+    ouverture, où il n'y a pas de blocage à attendre)."""
     step = float(bot["cfg"].get("max_relative_target") or 1e9) * 0.95  # sous la bride LeRobot
     last = None
     g = read_gripper(bot)
     for _ in range(max_writes + int(100 // step)):
         cmd = value if g is None else g + float(np.clip(value - g, -step, step))
         write(bot, {GRIPPER: float(cmd)})
-        bot["sleep"](bot["grip_wait"] if cmd == value else bot["grip_wait"] / 3)
+        final_wait = bot["grip_wait"] if wait is None else wait
+        bot["sleep"](final_wait if cmd == value else min(final_wait, bot["grip_wait"] / 3))
         g = read_gripper(bot)
         if g is None or abs(g - value) <= tol or (cmd == value and last is not None and abs(g - last) < 0.5):
             break

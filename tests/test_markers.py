@@ -127,3 +127,28 @@ def test_find_bin_stereo_pose():
     assert np.linalg.norm(b["drop"] - truth) * 1000 < 3.0
     # sans l'image droite : repli sur la gauche seule
     assert markers.find_bin(img_l, q, cal, k_, X, np.zeros(3), bcfg, "vis", verbose=False)["method"] == "gauche seule"
+
+
+def test_find_bin_right_only():
+    """Marqueur vu seulement par la caméra droite (bac au bord de la vue) : PnP à droite,
+    ramenée au repère gauche par la calibration stéréo, même point de dépose."""
+    pytest.importorskip("ikpy")
+    cfg = files.load_config()
+    cal = calib.load(cfg)
+    if cal["T_gripper_camL"] is None:
+        pytest.skip("pas de calibration main-oeil")
+    k_, X = kin.load(cfg["robot"]["kinematics"]), cal["T_gripper_camL"]
+    q = np.array([19.0, -40.0, -6.0, 100.0, 102.0])
+    T_bc = kin.fk(k_, q) @ X
+    z_top = 0.041 + 0.037
+    c = T_bc[:3, 3] + T_bc[:3, 2] * (z_top - T_bc[2, 3]) / T_bc[2, 2]
+    T_bm = make_T(rot_z(15), c)
+    T_cm = invert_T(T_bc) @ T_bm
+    blank = np.full((cal["size"][1], cal["size"][0], 3), 170, np.uint8)
+    img_r = render_marker(blank, make_T(cal["R"], cal["T"]) @ T_cm, cal["K2"], cal["D2"], cal["model"])
+    bcfg = {"dictionary": DICT, "drop_margin": 0.04,
+            "boxes": {ID: {"marker_size": SIZE, "offset_mm": [0.0, 75.0, 0.0]}}}
+    b = markers.find_bin(blank, q, cal, k_, X, np.zeros(3), bcfg, ID, verbose=False, img_r=img_r)
+    assert b is not None and b["method"] == "droite seule"
+    truth = transform_points(T_bm, [0.0, 0.075, 0.0])[0]
+    assert np.linalg.norm(b["drop"] - truth) * 1000 < 3.0

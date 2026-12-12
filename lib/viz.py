@@ -323,11 +323,14 @@ def bin_(v, b: dict | None, img_l: np.ndarray, q, bcfg: dict, view: str | None =
     `view` (image gauche rectifiée) et monde 3D (donc aussi projetés dans la caméra en direct)."""
     rr, cal = v["rr"], v["cal"]
     _time(v)
-    size = bcfg["marker_size"]
+    size = 0.04  # longueur des axes dessinés
     found = markers.detect(img_l, bcfg.get("dictionary", "DICT_4X4_50"))
-    poses = {}
+    poses, sizes = {}, {}
     for i, c in found.items():
-        T, err = markers.pose(c, size, cal["K1"], cal["D1"], cal["model"])
+        sizes[i] = markers.marker_size(bcfg, i)
+        if sizes[i] is None:  # marqueur d'aucun bac : contour seul
+            continue
+        T, err = markers.pose(c, sizes[i], cal["K1"], cal["D1"], cal["model"])
         if np.isfinite(err):
             poses[i] = T
     vis = markers.draw(img_l, found, poses, cal, size)
@@ -355,7 +358,7 @@ def bin_(v, b: dict | None, img_l: np.ndarray, q, bcfg: dict, view: str | None =
         a = size * 1.5  # mêmes axes en lignes : projetées aussi dans la caméra en direct
         rr.log(f"monde/marqueurs/id{i}/axes_lignes", rr.LineStrips3D([[[0, 0, 0], [a, 0, 0]], [[0, 0, 0], [0, a, 0]]],
                                                                     colors=[(255, 40, 40), (40, 220, 40)], radii=-3))
-        rr.log(f"monde/marqueurs/id{i}/carre", rr.Boxes3D(half_sizes=[[size / 2, size / 2, 0.0005]],
+        rr.log(f"monde/marqueurs/id{i}/carre", rr.Boxes3D(half_sizes=[[sizes[i] / 2, sizes[i] / 2, 0.0005]],
                                                           colors=[(20, 20, 20)], fill_mode="solid",
                                                           labels=[f"ArUco {i}"]))
     if b is not None:

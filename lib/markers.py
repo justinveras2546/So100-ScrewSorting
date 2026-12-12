@@ -92,10 +92,23 @@ def draw(img: np.ndarray, found: dict, poses: dict | None = None, cal: dict | No
     return vis
 
 
-def find_bin(img_l, q, cal: dict, k_: dict, X, offset, bcfg: dict, kind: str, verbose: bool = True,
+def marker_size(bcfg: dict, mid: int) -> float | None:
+    """Côté (m) du marqueur `mid` : celui de son bac (bins.boxes.<id>.marker_size), sinon
+    bins.marker_size ; None si inconnu."""
+    for key, box in bcfg.get("boxes", {}).items():
+        if box.get("id", key) == mid and "marker_size" in box:
+            return float(box["marker_size"])
+    return bcfg.get("marker_size")
+
+
+def find_bin(img_l, q, cal: dict, k_: dict, X, offset, bcfg: dict, kind, verbose: bool = True,
              img_r=None, max_fit_mm: float = 3.0):
-    """Bac de la classe `kind` dans la paire (angles q) : point de dépose (repère base) ou None.
-    Pose stéréo si le marqueur est aussi vu dans img_r (et cohérent), sinon PnP à gauche.
+    """Bac `kind` (clé de bins.boxes : id ArUco du bac) dans la paire (angles q) : point de
+    dépose (repère base) ou None. Chaque bac peut avoir son propre marker_size.
+    Le marqueur peut être vu par l'une ou l'autre caméra (leurs champs se recouvrent en partie
+    seulement : un bac au bord de la vue n'est souvent vu que d'un côté). Vu des deux côtés :
+    pose stéréo (coins triangulés) si elle est cohérente ; d'un seul côté : PnP dans cette
+    caméra, ramenée au repère de la caméra gauche par la calibration stéréo.
 
     Chaîne : T_base_marqueur = FK(q) . T_pince_cam . T_cam_marqueur ; dépose = T_base_marqueur .
     offset_mm du bac (+ vision_offset, comme pour la saisie). Hauteur de dépose : drop_height
@@ -107,30 +120,41 @@ def find_bin(img_l, q, cal: dict, k_: dict, X, offset, bcfg: dict, kind: str, ve
     if box is None:
         say(f"  pas de bac configuré pour « {kind} » (config : bins.boxes)")
         return None
-    found = detect(img_l, bcfg.get("dictionary", "DICT_4X4_50"))
-    if box["id"] not in found:
-        say(f"  marqueur {box['id']} du bac « {kind} » non vu (marqueurs vus : {sorted(found)})")
+    mid = box.get("id", kind)  # clé = id du marqueur (ancien format : champ id)
+    size = float(box.get("marker_size", bcfg.get("marker_size", 0.0)))
+    dico = bcfg.get("dictionary", "DICT_4X4_50")
+    found = detect(img_l, dico)
+    found_r = {} if img_r is None else detect(img_r, dico)
+    if mid not in found and mid not in found_r:
+        say(f"  marqueur {mid} du bac « {kind} » non vu (gauche : {sorted(found)}, droite : {sorted(found_r)})")
         return None
-    T_cm, err = pose(found[box["id"]], bcfg["marker_size"], cal["K1"], cal["D1"], cal["model"])
-    method, fit = "gauche seule", None
-    found_r = {} if img_r is None else detect(img_r, bcfg.get("dictionary", "DICT_4X4_50"))
-    if box["id"] in found_r:
-        T_s, fit = pose_stereo(found[box["id"]], found_r[box["id"]], bcfg["marker_size"], cal)
-        if fit <= max_fit_mm:
-            if np.isfinite(err):
-                say(f"  marqueur {box['id']} : stéréo et gauche seule à "
-                    f"{np.linalg.norm(T_s[:3, 3] - T_cm[:3, 3]) * 1000:.1f} mm l'une de l'autre")
-            T_cm, method = T_s, "stéréo"
-        else:
-            say(f"  marqueur {box['id']} : triangulation incohérente ({fit:.1f} mm), gauche seule")
+    T_cm, err, method, fit = None, np.inf, None, None
+    if mid in found:
+        T_cm, err = pose(found[mid], size, cal["K1"], cal["D1"], cal["model"])
+        method = "gauche seule"
+    if mid in found_r:
+        if mid in found:
+            T_s, fit = pose_stereo(found[mid], found_r[mid], size, cal)
+            if fit <= max_fit_mm:
+                if np.isfinite(err):
+                    say(f"  marqueur {mid} : stéréo et gauche seule à "
+                        f"{np.linalg.norm(T_s[:3, 3] - T_cm[:3, 3]) * 1000:.1f} mm l'une de l'autre")
+                T_cm, method = T_s, "stéréo"
+            else:
+                say(f"  marqueur {mid} : triangulation incohérente ({fit:.1f} mm), gauche seule")
+        if method != "stéréo" and not np.isfinite(err):
+            # vu seulement à droite (ou mal à gauche) : PnP dans la caméra droite, puis repère
+            # gauche (p_droite = R p_gauche + T)
+            T_rm, err = pose(found_r[mid], size, cal["K2"], cal["D2"], cal["model"])
+            T_cm, method = np.linalg.inv(make_T(cal["R"], np.ravel(cal["T"]))) @ T_rm, "droite seule"
     if method != "stéréo" and not np.isfinite(err):
-        say(f"  marqueur {box['id']} : pose douteuse (coins mal détectés ?)")
+        say(f"  marqueur {mid} : pose douteuse (coins mal détectés ?)")
         return None
     T_bm = kin_.fk(k_, q) @ X @ T_cm
     drop = transform_points(T_bm, np.asarray(box["offset_mm"], float) / 1000)[0] + offset
-    say(f"  bac « {kind} » ({method}) : marqueur {box['id']} à {T_cm[2, 3] * 1000:.0f} mm de la caméra, "
+    say(f"  bac « {kind} » ({method}) : marqueur {mid} à {T_cm[2, 3] * 1000:.0f} mm de la caméra, "
         f"centre {np.round((T_bm[:3, 3] + offset) * 1000, 1)} mm, dépose {np.round(drop * 1000, 1)} mm (base)")
-    return {"kind": kind, "id": box["id"], "drop": drop, "marker": T_bm[:3, 3] + offset, "yaw": yaw_deg(T_bm),
+    return {"kind": kind, "id": mid, "drop": drop, "marker": T_bm[:3, 3] + offset, "yaw": yaw_deg(T_bm),
             "reproj_px": err, "method": method, "fit_mm": fit,
             "drop_height": box.get("drop_height"),
             "drop_z": float(drop[2] + bcfg.get("drop_margin", 0.02))}
