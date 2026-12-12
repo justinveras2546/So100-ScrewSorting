@@ -80,7 +80,8 @@ python 6_pick.py --fake --images data/demo --seg classical --drop-at-obs --viz
 Si PowerShell refuse `activate` (stratégie d'exécution), lancer `.venv\Scripts\python.exe` à la place
 de `python` dans les lignes suivantes. Linux / macOS : `source .venv/bin/activate`.
 
-- `--seg classical` : segmentation sans réseau (les poids YOLO ne sont pas versionnés) ;
+- `--seg classical` : segmentation sans réseau, évite d'installer PyTorch ; pour YOLO (poids dans
+  `outputs/YOLO/weights/best.pt`) : `pip install -e ".[yolo]"` puis `--seg yolo` ;
 - `--drop-at-obs` : la paire de démo ne montre pas de marqueur ArUco de bac, la vis est donc
   lâchée à la pose d'observation ;
 - `--viz demo.rrd` enregistre aussi l'essai (à rejouer avec `rerun demo.rrd`) ;
