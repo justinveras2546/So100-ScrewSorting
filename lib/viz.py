@@ -17,6 +17,7 @@ Toutes les fonctions acceptent v = None (pas de --viz) et ne font alors rien.
 """
 
 import functools
+import os
 import shutil
 import sys
 import threading
@@ -112,8 +113,12 @@ def start(dest: str, cal: dict, k_: dict, X: np.ndarray, table_z: float, offset,
         collapse_panels=True)
     # visualiseur en direct (installé avec rerun-sdk dans le venv, même si le venv n'est pas
     # activé) ; avec un fichier .rrd, l'essai est en plus enregistré pour être rejoué
-    exe = Path(sys.executable).with_name("rerun")
-    rr.spawn(default_blueprint=blueprint, executable_path=str(exe) if exe.exists() else shutil.which("rerun"),
+    # (rerun.exe sous Windows, à côté de python.exe dans .venv/Scripts). Sous Windows, le rendu
+    # Vulkan par défaut fait planter le visualiseur sur certains pilotes : DirectX 12 à la place.
+    if sys.platform == "win32":
+        os.environ.setdefault("WGPU_BACKEND", "dx12")
+    exe = next((e for e in (Path(sys.executable).with_name(n) for n in ("rerun", "rerun.exe")) if e.exists()), None)
+    rr.spawn(default_blueprint=blueprint, executable_path=str(exe) if exe else shutil.which("rerun"),
              connect=dest == "live")
     if dest != "live":
         rr.set_sinks(rr.GrpcSink(), rr.FileSink(dest), default_blueprint=blueprint)

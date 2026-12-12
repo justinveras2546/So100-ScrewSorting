@@ -42,6 +42,7 @@ from lib import calib, cam, files, kin, markers, measure, robot, segment, stereo
 from lib.geom import make_T, rot_z
 
 LOG_DIR = "data/picks"
+LOG_DIR_FAKE = "data/picks_sim"  # --fake : ne pas mélanger au journal des vrais essais
 
 
 def confirm(args, msg: str) -> bool:
@@ -555,7 +556,9 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
     pv["status"] = "fermeture"
     robot.gripper(bot, bot["grip_closed"])
     grip = robot.read_gripper(bot)
-    held = grip > bot["grip_closed"] + 2.0  # mors bloqués par la pièce
+    # mors bloqués par la pièce ; bras simulé (--fake) : la pince se ferme sans obstacle,
+    # la vis est supposée tenue pour dérouler la suite (dépose)
+    held = grip > bot["grip_closed"] + 2.0 or args.fake
     print(f"Pince : position {grip:.1f} (consigne {bot['grip_closed']}) -> "
           f"{'pièce probablement tenue' if held else 'pince fermée à vide ?'}")
     viz.note(rv, "Pièce tenue" if held else "Pince fermée à vide ?", "INFO" if held else "WARN")
@@ -706,7 +709,7 @@ def run(args) -> None:
     depth = stereo.make_depth(cal, args.zmin, args.zmax, method=vis.get("matcher", "sgbm"))
     seg = segment.get(vis, args.seg)
     seg_name = args.seg or vis.get("segment", "yolo")
-    log_dir = files.resolve(LOG_DIR)
+    log_dir = files.resolve(LOG_DIR_FAKE if args.fake else LOG_DIR)  # essais simulés à part
     log_dir.mkdir(parents=True, exist_ok=True)
     args.skip = []  # points de saisie hors d'atteinte : ignorés aux prises suivantes
 

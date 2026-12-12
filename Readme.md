@@ -60,3 +60,40 @@ nom dans `config.yaml` :
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[robot,yolo,dev]"
 ```
+
+## Démo sans robot ni caméras
+
+Le pipeline complet (vision stéréo, mesure, choix de la vis, IK, saisie, dépose) tourne sur un
+PC seul : `--fake` remplace le bras par un bras simulé (il va exactement à chaque consigne, la
+vis est supposée saisie), `--images data/demo` remplace les caméras par une paire enregistrée,
+et `--viz` ouvre le visualiseur Rerun (bras en 3D, caméra, masques, stéréo, cibles).
+
+Windows (PowerShell), depuis le dossier du projet (celui qui contient `6_pick.py`) :
+```
+cd chemin\vers\So100-ScrewSorting
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[viz,dev]"
+python tools/get_meshes.py          # pièces 3D du bras (16 Mo), sinon bras en squelette
+python 6_pick.py --fake --images data/demo --seg classical --drop-at-obs --viz
+```
+Si PowerShell refuse `activate` (stratégie d'exécution), lancer `.venv\Scripts\python.exe` à la place
+de `python` dans les lignes suivantes. Linux / macOS : `source .venv/bin/activate`.
+
+- `--seg classical` : segmentation sans réseau (les poids YOLO ne sont pas versionnés) ;
+- `--drop-at-obs` : la paire de démo ne montre pas de marqueur ArUco de bac, la vis est donc
+  lâchée à la pose d'observation ;
+- `--viz demo.rrd` enregistre aussi l'essai (à rejouer avec `rerun demo.rrd`) ;
+- si le visualiseur se ferme tout seul (pilote graphique), forcer un autre rendu :
+  `$env:WGPU_BACKEND="gl"` (PowerShell) avant de relancer — sous Windows le script utilise
+  DirectX 12 par défaut ;
+- journal des essais simulés : `data/picks_sim/` (séparé de `data/picks/`).
+
+Essais réels enregistrés sur le vrai bras (tri multi-bacs du 12/12), à rejouer sans rien brancher :
+```
+$env:WGPU_BACKEND="dx12"     # Windows uniquement
+.venv\Scripts\rerun.exe runs/tri_final_20261212_1854.rrd
+```
+
+Le bras affiché est celui « tel que le programme le croit » : les angles commandés, sans
+physique (pas de gravité ni de contact). Les tests unitaires se lancent avec `python -m pytest`.

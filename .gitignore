@@ -16,3 +16,4 @@ urdf/assets/
 
 # Essais de démonstration versionnés (enregistrements Rerun, < 100 Mio chacun pour GitHub)
 !runs/*.rrd
+data/picks_sim/
