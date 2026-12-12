@@ -1,7 +1,8 @@
 """Contrôle des bacs de dépose : marqueurs ArUco vus, leur pose et le point de dépose.
 
 Affiche en continu l'image gauche avec les marqueurs (axes x rouge, y vert), le point de
-dépose de chaque bac projeté (croix magenta, hauteur de dépose en jaune) et ses coordonnées dans le repère base. Sert à régler
+dépose de chaque bac projeté (croix magenta, hauteur de dépose en jaune), son emprise (rectangle
+vert : les vis dedans ne sont jamais prises) et ses coordonnées dans le repère base. Sert à régler
 bins.boxes.<id>.offset_mm : la croix doit tomber au centre de l'ouverture du bac.
 
   python tools/check_bin.py                       bras réel tenu sur place, caméras réelles
@@ -49,6 +50,14 @@ def bins_overlay(img_l, img_r, q, cal, k_, X, offset, bcfg, table_z, pan_xy):
         b["r_pan"] = float(np.linalg.norm(b["drop"][:2] - pan_xy))  # distance à l'axe de la base
         bins.append(b)
         z = b["drop_z"] if b["drop_height"] is None else table_z + b["drop_height"]
+        # emprise du bac (vis jamais prises dedans), au niveau du dessus du bac : vert
+        zone = [np.r_[c, b["marker"][2]] for c in markers.zone_corners(b, bcfg)]
+        for vis, T, K, D in ((vis_l, np.eye(4), cal["K1"], cal["D1"]), (vis_r, T_rl, cal["K2"], cal["D2"])):
+            pc = np.array([T[:3, :3] @ (T_cb[:3, :3] @ (p - offset) + T_cb[:3, 3]) + T[:3, 3] for p in zone])
+            if np.all(pc[:, 2] > 0.02):
+                uv = calib.project_points(pc, np.zeros(3), np.zeros(3), K, D, cal["model"])
+                if np.all(np.isfinite(uv)):
+                    cv2.polylines(vis, [np.clip(uv, -1e4, 1e4).astype(np.int32)], True, (0, 220, 0), 4)
         for p, colour in ((b["drop"], (255, 0, 255)), ([*b["drop"][:2], z], (0, 255, 255))):
             pc = T_cb[:3, :3] @ (np.asarray(p) - offset) + T_cb[:3, 3]
             for vis, T, K, D in ((vis_l, np.eye(4), cal["K1"], cal["D1"]), (vis_r, T_rl, cal["K2"], cal["D2"])):

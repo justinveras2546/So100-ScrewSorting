@@ -33,6 +33,7 @@ Journal : data/picks/pick_log.jsonl (+ images des deux vues).
 
 import argparse
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -78,12 +79,22 @@ def capture(bot, pv, settle: float):
     return img_l, img_r, robot.read_q(bot)
 
 
+def in_bin_zone(p_xy, args, bcfg: dict):
+    """Bac (id) dont l'emprise (markers.zone_corners) contient le point p_xy (repère base), ou
+    None. Bacs repérés à la prise en cours (args.bin_zones) : une vis déjà rangée n'est pas reprise."""
+    for kind, b in args.bin_zones.items():
+        if markers.in_zone(p_xy, b, bcfg):
+            return kind
+    return None
+
+
 def locate(scene, cal, q, k_, X, offset, args, near_base=None):
     """Vis visée dans la scène : la plus centrale, ou la plus proche de `near_base` (repère base).
 
     Renvoie un dict : point de saisie, centre, axe, hauteur de table (repère base) + mesures.
     """
     h, w = scene["rect_l"].shape[:2]
+    bcfg = args.bcfg
     to_cam = lambda p: stereo.rect_to_cam(cal, p)  # noqa: E731
     cands = []
     for k, part in enumerate(scene["parts"], start=1):
@@ -106,6 +117,11 @@ def locate(scene, cal, q, k_, X, offset, args, near_base=None):
                "hors de la zone vue par les deux caméras" if m["coverage"] < 0.3 else
                f"table incohérente (réf. {args.table_ref * 1000:.0f} mm)"
                if abs(z_tab - args.table_ref) > args.table_tol and not args.fake else "")
+        if not why:
+            c_base = kin.cam_to_base(k_, to_cam(m["center"]), q, X, offset)
+            in_bin = in_bin_zone(g_base[:2], args, bcfg) or in_bin_zone(c_base[:2], args, bcfg)
+            if in_bin is not None:
+                why = f"dans la zone du bac {in_bin} (déjà triée)"
         if not why and near_base is None and bin_id is None:
             if bin_any is None:
                 why = f"longueur hors des classes triées ({sort_text(args)})"
@@ -114,8 +130,6 @@ def locate(scene, cal, q, k_, X, offset, args, near_base=None):
                 args.missing.add(bin_any)
         if not why and near_base is None and any(np.linalg.norm(g_base[:2] - s[:2]) < 0.015 for s in args.skip):
             why = "hors d'atteinte à une prise précédente"
-        if not why and near_base is None and any(np.linalg.norm(g_base[:2] - s[:2]) < 0.015 for s in args.skip_crowded):
-            why = "trop entourée (réessayée après la prochaine vis rangée)"
         if not why and near_base is not None and np.linalg.norm(g_base[:2] - near_base[:2]) > args.match_radius:
             why = "trop loin de la vis de la vue large"
         print(info + (f" -> écarté : {why}" if why else f" -> bac {bin_id}" if bin_id is not None else ""))
@@ -141,77 +155,21 @@ def locate(scene, cal, q, k_, X, offset, args, near_base=None):
             "mask": part["mask"], "axis_px": m["axis_px"], "bin": bin_id, "coverage": float(m["coverage"])}
 
 
-CROWDED = "vis trop entourée : les mors toucheraient une voisine"
-
-
-def obstacles_xy(scene: dict, cal: dict, q, k_, X, offset, step: int = 4) -> np.ndarray:
-    """Contours de toutes les pièces de la scène (vis, écrous, inconnues, même coupées par le
-    bord ou sans disparité), ramenés sur le plan de table par intersection rayon-plan : points
-    (N, 2) dans le repère base. La vis visée y est aussi ; jaw_gap l'écarte."""
-    if scene["plane"] is None:
-        return np.zeros((0, 2))
-    pts = []
-    for part in scene["parts"]:
-        cnts, _ = cv2.findContours(part["mask"].astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        pts += [c.reshape(-1, 2)[::step] for c in cnts]
-    if not pts:
-        return np.zeros((0, 2))
-    n, d = scene["plane"]
-    P = measure.intersect_rays(np.vstack(pts).astype(float), stereo.K_rect(cal), n, d)
-    return kin.cam_to_base(k_, stereo.rect_to_cam(cal, P), q, X, offset)[:, :2]
-
-
-def jaw_gap(target: dict, yaw: float, obstacles: np.ndarray, args):
-    """Ouverture max (m) des mors pour ce lacet sans toucher une pièce voisine, ou None si le
-    mors fixe (au TCP) tomberait sur une voisine. Le mors mobile s'ouvre du côté +x du TCP :
-    il doit rester, épaisseur et jeu compris, avant la première pièce rencontrée dans la bande
-    de largeur des mors. Plus de place que l'ouverture par défaut : ouverture par défaut."""
-    x = np.array([np.cos(np.radians(yaw)), np.sin(np.radians(yaw))])  # en travers de la vis
-    a = np.array([-x[1], x[0]])  # le long de la vis
-    tcp = target["grasp"][:2] - args.grasp_side * x
-    shank = target["shank_mm"] / 1000
-    # la vis visée elle-même (à un rayon + jeu de son axe, sur sa longueur) n'est pas un obstacle
-    c, ax = target["center"][:2], target["axis"][:2] / max(np.linalg.norm(target["axis"][:2]), 1e-9)
-    rel_c = obstacles - c
-    along = rel_c @ ax
-    perp = np.abs(rel_c @ np.array([-ax[1], ax[0]]))
-    own = (np.abs(along) <= target["length_mm"] / 2000 + args.jaw_clear) & (perp <= target["head_mm"] / 2000 + args.jaw_clear)
-    rel = obstacles[~own] - tcp
-    u, w = rel @ x, rel @ a
-    band = np.abs(w) <= args.jaw_width / 2 + args.jaw_clear
-    # mors fixe (épaisseur côté -x) et passage de la tige : une voisine là = collision quelle que soit l'ouverture
-    if np.any(band & (u > -args.jaw_thick - args.jaw_clear) & (u < shank + args.jaw_clear)):
-        return None
-    ahead = u[band & (u >= shank + args.jaw_clear)]
-    free = float(ahead.min()) if len(ahead) else np.inf
-    return min(args.gap_default, free - args.jaw_thick - args.jaw_clear)
-
-
-def grasp_poses(bot, target, args, obstacles=None):
-    """(T_pré-approche, T_saisie, hauteur de pré-approche, ouverture des mors en m), ou
-    (None, raison) si la vis ne peut pas être prise.
+def grasp_poses(bot, target, args):
+    """(T_pré-approche, T_saisie, hauteur de pré-approche), ou (None, raison) si la vis est
+    hors d'atteinte.
 
     Pince verticale, mors fermant en travers de la tige (axe x du TCP perpendiculaire à la vis).
-    Des deux lacets possibles (+-180°, ce qui met le mors mobile d'un côté ou de l'autre de la
-    vis), ceux où les mors passent entre les voisines (obstacles, jaw_gap) avec au moins la
-    largeur de la tige + jeu ; parmi eux, celui qui tourne le moins le poignet. Loin du robot,
-    la pince verticale ne monte plus assez : pré-approche --approach, puis 3 cm, puis 2 cm.
+    Des deux lacets possibles (+-180°), celui qui tourne le moins le poignet. Loin du robot, la
+    pince verticale ne monte plus assez : pré-approche --approach, puis 3 cm, puis 2 cm.
     Règle aussi bot["z_min"] sur la table mesurée (le TCP ne descend jamais à moins de 1 mm)."""
     g = target["grasp"]
     bot["z_min"] = min(bot["z_min"], target["table_z"] + 0.001)
     z_grasp = max(target["table_z"] + args.grasp_height, bot["z_min"])
     yaw0 = float(np.degrees(np.arctan2(target["axis"][1], target["axis"][0]))) + 90.0
-    gap_min = target["shank_mm"] / 1000 + 2 * args.jaw_clear  # la tige doit passer entre les mors
-    gaps = {}
-    for yaw in (yaw0, yaw0 + 180.0):
-        gap = args.gap_default if obstacles is None or not len(obstacles) else jaw_gap(target, yaw, obstacles, args)
-        if gap is not None and gap >= gap_min:
-            gaps[yaw] = gap
-    if not gaps:
-        return None, CROWDED
     for approach in sorted({args.approach, min(args.approach, 0.03), min(args.approach, 0.02)}, reverse=True):
         best = None
-        for yaw, gap in gaps.items():
+        for yaw in (yaw0, yaw0 + 180.0):
             # TCP = bout du mors fixe : décalé en travers de la vis, à l'opposé du mors mobile
             # (-x du TCP), pour que le mors fixe descende à côté de la tige et non dessus
             x_tcp = np.array([np.cos(np.radians(yaw)), np.sin(np.radians(yaw))])
@@ -220,17 +178,11 @@ def grasp_poses(bot, target, args, obstacles=None):
             Tg = make_T(rot_z(yaw), [gx, gy, z_grasp])
             d = wrist_dev(bot, Tg, args)
             if d is not None and wrist_dev(bot, Tp, args) is not None and (best is None or d < best[2]):
-                best = (Tp, Tg, d, gap)
+                best = (Tp, Tg, d)
         if best is not None:
-            return best[0], best[1], approach, best[3]
+            return best[0], best[1], approach
     return None, ("hors d'atteinte (pince verticale, ou poignet tourné au-delà de robot.wrist_roll.max_dev) : "
                   "la rapprocher du robot")
-
-
-def gripper_value(gap: float, args) -> float:
-    """Consigne de pince (0..100) pour un écart entre les bouts des mors (m), d'après la table
-    robot.gripper.gap_mm (interpolation linéaire)."""
-    return float(np.interp(gap * 1000, args.gap_table[1], args.gap_table[0]))
 
 
 def wrist_dev(bot, T, args):
@@ -427,6 +379,11 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
         print("Bacs dans la vue large : " + ", ".join(
             f"{b} {'vu (' + s['method'] + ')' if s is not None else 'non vu'}" for b, s in seen.items()))
     seen = {b: s for b, s in seen.items() if s is not None}
+    # emprise de tous les bacs de la config vus (triés ou non) : les vis dedans ne sont pas prises
+    others = {} if args.drop_at_obs else {
+        b: markers.find_bin(img_l, q, cal, k_, X, offset, bcfg, b, verbose=False, img_r=img_r)
+        for b in (bcfg.get("boxes") or {}) if b not in args.bin_ids}
+    args.bin_zones = {**{b: s for b, s in others.items() if s is not None}, **seen}
     args.allowed, args.missing = (None if args.drop_at_obs else set(seen)), set()
     target = locate(scene, cal, q, k_, X, offset, args)
     if target is None and args.missing:
@@ -434,7 +391,7 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
         for b in sorted(args.missing):
             found = look_for_bin(st, args, q_obs, b)
             if found is not None:
-                seen[b] = found
+                seen[b] = args.bin_zones[b] = found
         if set(seen) != args.allowed:
             args.allowed, args.missing = set(seen), set()
             print("  nouvelle sélection avec les bacs repérés :")
@@ -448,7 +405,7 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
         # champ) : la caméra gauche va la viser, puis mesure stéréo normale depuis cette vue
         aims = [kin.cam_to_base(k_, stereo.rect_to_cam(cal, p), q, X, offset)
                 for p in measure.right_only(scene, seg, cal)]
-        aims = [p for p in aims if all(np.linalg.norm(p[:2] - s["drop"][:2]) > 0.08 for s in seen.values())  # pas dans un bac
+        aims = [p for p in aims if in_bin_zone(p[:2], args, bcfg) is None  # pas dans un bac
                 and not any(np.linalg.norm(p[:2] - s[:2]) < 0.015 for s in args.skip)]
         if aims:
             print(f"Vis vue seulement par la caméra droite, vers {np.round(aims[0] * 1000)} mm (base) : "
@@ -501,10 +458,10 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
 
     # 3. vue rapprochée
     # atteignable ? vérifié dès la vue large : inutile d'aller voir de près une vis hors de portée
-    res = grasp_poses(bot, target, args, obstacles_xy(scene, cal, q, k_, X, offset))
+    res = grasp_poses(bot, target, args)
     if res[0] is None:
         print(f"Vis ignorée sans aller la voir de près : {res[1]}")
-        (args.skip_crowded if res[1] == CROWDED else args.skip).append(target["grasp"])
+        args.skip.append(target["grasp"])
         return "hors_atteinte"
     skip_close, why_skip = wide_is_enough(target, scene, args)
     log["close_view"] = "sautée" if skip_close else "faite"
@@ -551,18 +508,12 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
 
     # 4. saisie : pince verticale, mors fermant en travers de la tige (axe x du TCP
     #    perpendiculaire à la vis) ; lacet +-180° selon ce que l'IK atteint
-    # obstacles : pièces de la dernière vue (rapprochée si faite, sinon large) ; ouverture des
-    # mors adaptée pour ne pas toucher les vis voisines
-    grasp = grasp_poses(bot, target, args, obstacles_xy(scene, cal, q, k_, X, offset))
+    grasp = grasp_poses(bot, target, args)
     if grasp[0] is None:
         print(f"Vis ignorée : {grasp[1]}")
-        (args.skip_crowded if grasp[1] == CROWDED else args.skip).append(target["grasp"])
+        args.skip.append(target["grasp"])
         return "hors_atteinte"
-    T_pre, T_grasp, approach, gap = grasp
-    open_value = args.pick_open if args.pick_open is not None else gripper_value(gap, args)
-    print(f"  ouverture des mors {gap * 1000:.0f} mm (consigne {open_value:.0f})"
-          + ("" if gap >= args.gap_default - 1e-6 else " : réduite à cause des vis voisines"))
-    log["jaw_gap_mm"], log["gripper_open"] = round(gap * 1000, 1), round(open_value, 1)
+    T_pre, T_grasp, approach = grasp
     z_grasp = T_grasp[2, 3]
     if approach < args.approach - 1e-6:
         print(f"  pré-approche réduite à {approach * 100:.0f} cm (vis loin du robot)")
@@ -575,9 +526,9 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
     log["grasp_target_mm"] = (T_grasp[:3, 3] * 1000).round(1).tolist()
     viz.pose(rv, "pre_saisie", T_pre)
     viz.pose(rv, "saisie", T_grasp, "saisie")
-    # ouverture limitée : place libre autour de la vis, et au plus pick_open (un grand arc du
-    # mors mobile touche la table et soulève le bras)
-    robot.gripper(bot, open_value, wait=0.2)
+    # ouverture réduite : un grand arc du mors mobile touche la table et soulève le bras
+    robot.gripper(bot, args.pick_open if args.pick_open is not None
+                  else float(rcfg.get("gripper", {}).get("pick_open", bot["grip_open"])), wait=0.2)
     if not confirm(args, f"Pré-approche à {approach * 100:.0f} cm au-dessus de la vis ?"):
         return "annule"
     pv["status"] = "pre-approche"
@@ -639,6 +590,22 @@ def pick_once(st: dict, args, q_obs, log: dict, stamp: str) -> str:
     return "tenue" if held else "vide"
 
 
+def archive_recording(dest: str) -> None:
+    """--viz FICHIER.rrd déjà existant (même nom d'un essai à l'autre) : l'ancien n'est pas
+    écrasé, il est déplacé dans recordings/ avec la date de sa fin d'enregistrement."""
+    p = Path(dest)
+    if dest == "live" or not p.exists():
+        return
+    stamp = time.strftime("%Y%m%d_%H%M", time.localtime(p.stat().st_mtime))
+    dst = p.parent / "recordings" / f"{p.stem}_{stamp}{p.suffix}"
+    dst.parent.mkdir(exist_ok=True)
+    k = 1
+    while dst.exists():  # deux essais finis dans la même minute
+        dst, k = dst.with_name(f"{p.stem}_{stamp}_{k}{p.suffix}"), k + 1
+    p.rename(dst)
+    print(f"Enregistrement précédent gardé : {dst}")
+
+
 def build_parser(doc: str = __doc__) -> argparse.ArgumentParser:
     """Options de la prise ; 7_sort.py reprend les mêmes."""
     ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -659,8 +626,7 @@ def build_parser(doc: str = __doc__) -> argparse.ArgumentParser:
                     help="hauteur du TCP au-dessus de la table à la saisie (m) ; trop bas, le bout du mors mobile "
                          "touche la table en se fermant et soulève le bras (voir robot.gripper.pick_open)")
     ap.add_argument("--pick-open", type=float, default=None,
-                    help="force l'ouverture de pince avant la descente (0-100) ; défaut : adaptée aux vis "
-                         "voisines, au plus robot.gripper.pick_open")
+                    help="ouverture de pince avant la descente (0-100, défaut : robot.gripper.pick_open)")
     ap.add_argument("--all", action="store_true",
                     help="range une à une toutes les vis voulues (--length), en repartant chaque fois de la pose "
                          "d'observation, jusqu'à ce qu'il n'en reste plus")
@@ -722,6 +688,7 @@ def run(args) -> None:
         raise SystemExit(f"Bac(s) {unknown} absent(s) de config.yaml (bins.boxes : {list(boxes)})")
     args.sort = list(zip(ids, lengths))
     args.allowed, args.missing = None, set()  # bacs repérés à la prise en cours (pick_once)
+    args.bin_zones, args.bcfg = {}, bcfg  # emprise des bacs vus (in_bin_zone)
     args.bin_ids = list(dict.fromkeys(ids))
     args.table_ref = float(rcfg.get("table_z", 0.046))
     wcfg = rcfg.get("wrist_roll") or {}
@@ -729,13 +696,6 @@ def run(args) -> None:
     args.drop_tilt = float(bcfg.get("max_tilt_deg", 45.0))
     args.obs_dist = float((rcfg.get("observation") or {}).get("distance", 0.26))
     args.grasp_side = float(rcfg.get("grasp_side_mm", 0.0)) / 1000
-    gcfg = rcfg.get("gripper") or {}
-    table = sorted((float(k), float(v)) for k, v in (gcfg.get("gap_mm") or {0: 0.0, 100: 100.0}).items())
-    args.gap_table = ([t[0] for t in table], [t[1] for t in table])  # consigne -> écart des mors (mm)
-    args.gap_default = float(np.interp(float(gcfg.get("pick_open", 30.0)), *args.gap_table)) / 1000
-    args.jaw_width = float(gcfg.get("jaw_width_mm", 16.0)) / 1000
-    args.jaw_thick = float(gcfg.get("jaw_thickness_mm", 6.0)) / 1000
-    args.jaw_clear = float(gcfg.get("clearance_mm", 2.0)) / 1000
     if args.no_close_view:
         args.close_view = "never"
     cal = calib.load(cfg)
@@ -749,8 +709,9 @@ def run(args) -> None:
     log_dir = files.resolve(LOG_DIR)
     log_dir.mkdir(parents=True, exist_ok=True)
     args.skip = []  # points de saisie hors d'atteinte : ignorés aux prises suivantes
-    args.skip_crowded = []  # vis trop entourées : réessayées dès qu'une vis a été rangée
 
+    if args.viz:
+        archive_recording(args.viz)
     at_rest = False
     with robot.session(rcfg, args.fake) as bot, cam.source(cfg["camera"], args.images) as grab:
         k_ = bot["kin"]
@@ -838,7 +799,6 @@ def run(args) -> None:
                 if out == "hors_atteinte":
                     continue  # vis mise de côté sans rien tenter : pas compté comme un échec
                 if out == "tenue":
-                    args.skip_crowded.clear()  # une voisine en moins : les vis entourées sont peut-être libres
                     n_ok[log.get("bin_id")] = n_ok.get(log.get("bin_id"), 0) + 1
                     n_fail = 0
                 else:  # pince vide, vis ou bac hors d'atteinte : on réessaie, mais pas indéfiniment

@@ -160,6 +160,31 @@ def find_bin(img_l, q, cal: dict, k_: dict, X, offset, bcfg: dict, kind, verbose
             "drop_z": float(drop[2] + bcfg.get("drop_margin", 0.02))}
 
 
+def zone_corners(bin_: dict, bcfg: dict, margin: float = 0.01) -> np.ndarray:
+    """Emprise d'un bac (dict de find_bin) sur la table, repère base : rectangle (4, 2) allant
+    du marqueur jusqu'au fond de l'ouverture, dans l'axe marqueur -> ouverture, de la largeur de
+    l'ouverture (bins.boxes.<id>.opening_mm = [dans l'axe, en travers]), agrandi de margin."""
+    box = (bcfg.get("boxes") or {}).get(bin_["kind"]) or {}
+    m, dr = np.asarray(bin_["marker"][:2], float), np.asarray(bin_["drop"][:2], float)
+    u = dr - m
+    dist = float(np.linalg.norm(u))
+    u = u / dist if dist > 1e-6 else np.array([1.0, 0.0])
+    v = np.array([-u[1], u[0]])
+    along, across = np.asarray(box.get("opening_mm", (100.0, 100.0)), float) / 1000
+    size = marker_size(bcfg, bin_["id"]) or 0.04
+    s0, s1 = -(size / 2 + margin), dist + along / 2 + margin
+    t = max(across, size) / 2 + margin
+    return np.array([m + u * s0 - v * t, m + u * s1 - v * t, m + u * s1 + v * t, m + u * s0 + v * t])
+
+
+def in_zone(p_xy, bin_: dict, bcfg: dict, margin: float = 0.01) -> bool:
+    """Le point p_xy (repère base) est-il dans l'emprise du bac (zone_corners) ?"""
+    c = zone_corners(bin_, bcfg, margin)
+    u, v = c[1] - c[0], c[3] - c[0]
+    rel = np.asarray(p_xy, float) - c[0]
+    return bool(0 <= rel @ u <= u @ u and 0 <= rel @ v <= v @ v)
+
+
 def ignore_in_scene(scene: dict, img_l: np.ndarray, cal: dict, dictionary: str = "DICT_4X4_50",
                     scale: float = 1.6) -> list[int]:
     """Écarte des pièces de la scène celles qui sont sur un marqueur : les carrés noirs du motif
