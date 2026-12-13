@@ -196,7 +196,8 @@ robot:
   # l'orientation de pince qui le tourne le moins et refuse les poses au-delà.
   wrist_roll:
     ref: 100.0     # deg, poignet à la pose d'observation et au repos
-    max_dev: 90.0  # deg ; 90 au moins : les deux saisies possibles (en travers de la vis) sont à 180°
+    max_dev: 95.0  # deg ; 90 au moins : les deux saisies possibles (en travers de la vis) sont à 180°
+                   # 95 (12/12) : vis pointée vers le robot = 93,6° ; câble débranché à 153° le 02/12
 
   workspace:
     z_min: 0.042           # m, hauteur TCP minimale (repère base) : table (41 mm) + 1 mm. 6_pick.py

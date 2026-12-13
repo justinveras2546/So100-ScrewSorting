@@ -1,0 +1,52 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{tikz}\usetikzlibrary{arrows.meta, positioning, fit, backgrounds}
+\begin{document}
+% Proposition B : couches, modules groupés par domaine
+\begin{tikzpicture}[font=\small, >={Latex[length=2mm]}, node distance=3mm and 4mm,
+		sc/.style={draw, rounded corners=3pt, fill=blue!8, align=center, minimum height=0.9cm, text width=2.55cm, inner sep=2pt},
+		m/.style={draw, rounded corners=2pt, fill=white, align=center, minimum height=0.85cm, text width=2.15cm, inner sep=2pt, font=\footnotesize},
+		ex/.style={draw, fill=gray!12, align=center, minimum height=0.75cm, text width=2.4cm, inner sep=2pt, font=\footnotesize},
+		dom/.style={draw=#1, fill=#1!8, line width=0.9pt, rounded corners=6pt, inner sep=6pt}]
+	% scripts
+	\node[sc] (s0) {\texttt{0\_make\_board}};
+	\node[sc, right=of s0] (s1) {\texttt{1\_capture}};
+	\node[sc, right=of s1] (s2) {\texttt{2\_calib\_intrinsics}\\\texttt{3\_calib\_stereo}};
+	\node[sc, right=of s2] (s4) {\texttt{4\_hand\_eye}};
+	\node[sc, right=of s4] (s5) {\texttt{5\_measure}};
+	\node[sc, right=of s5] (s6) {\texttt{6\_pick}\\\texttt{7\_sort}};
+	\node[font=\small\bfseries, anchor=south west] at ([yshift=2mm]s0.north west) {Scripts (one per step, run in order)};
+	% domaines
+	\node[m, below=18mm of s0] (cam) {\texttt{cam}\\USB stereo pair};
+	\node[m, below=of cam] (board) {\texttt{board}\\ChArUco};
+	\node[m, below=of board] (calib) {\texttt{calib}\\camera models,\\hand--eye};
+	\node[m, right=8mm of cam] (stereo) {\texttt{stereo}\\SGBM, 3D points};
+	\node[m, below=of stereo] (segment) {\texttt{segment}\\YOLO, classical};
+	\node[m, below=of segment] (measure) {\texttt{measure}\\plane, size, grasp};
+	\node[m, right=of stereo] (markers) {\texttt{markers}\\ArUco bins};
+	\node[m, right=8mm of markers] (kin) {\texttt{kin}\\FK, IK, look-at};
+	\node[m, below=of kin] (robot) {\texttt{robot}\\servos, safety};
+	\node[m, right=8mm of kin] (viz) {\texttt{viz}\\Rerun 3D};
+	\node[m, below=of viz] (ui) {\texttt{ui}\\live preview};
+	\node[m, below=of ui] (fil) {\texttt{files}, \texttt{geom}\\config, poses};
+	\begin{scope}[on background layer]
+		\node[dom=teal, fit=(cam)(calib), label={[font=\footnotesize\bfseries, teal!70!black]above:Calibration}] (dC) {};
+		\node[dom=orange, fit=(stereo)(measure)(markers), label={[font=\footnotesize\bfseries, orange!70!black]above:Vision}] (dV) {};
+		\node[dom=red, fit=(kin)(robot), label={[font=\footnotesize\bfseries, red!70!black]above:Robot}] (dR) {};
+		\node[dom=violet, fit=(viz)(fil), label={[font=\footnotesize\bfseries, violet!70!black]above:I/O, display}] (dI) {};
+		\node[draw=black!50, dashed, rounded corners=8pt, inner sep=6pt, fit=(dC)(dV)(dR)(dI), label={[font=\small\bfseries]below:\texttt{lib/}: plain functions; each method is a dictionary entry chosen by name in \texttt{config.yaml}}] (lib) {};
+	\end{scope}
+	% externes
+	\node[ex, below=22mm of measure] (ul) {Ultralytics\\YOLOv8};
+	\node[ex, anchor=north] (ocv) at (calib |- ul.north) {OpenCV};
+	\node[ex, anchor=north] (np) at (markers |- ul.north) {NumPy, SciPy\\ikpy};
+	\node[ex, anchor=north] (lr) at (robot |- ul.north) {LeRobot\\(Feetech servos)};
+	\node[ex, anchor=north] (rr) at (fil |- ul.north) {Rerun};
+	% liens couche -> couche (peu nombreux)
+	\node[draw=none, fit=(s0)(s6)] (sg) {};
+	\draw[->, line width=1.6pt, gray] (sg.south) -- node[right, font=\footnotesize, black] {call} (lib.north -| sg.south);
+	\draw[->, gray] (lib.south -| ocv.north) -- (ocv.north);
+	\draw[->, gray] (lib.south -| ul.north) -- (ul.north); \draw[->, gray] (lib.south -| np.north) -- (np.north);
+	\draw[->, gray] (lib.south -| lr.north) -- (lr.north);
+	\draw[->, gray] (lib.south -| rr.north) -- (rr.north);
+\end{tikzpicture}
+\end{document}

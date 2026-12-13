@@ -1,0 +1,55 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{tikz}\usetikzlibrary{arrows.meta, positioning, fit, backgrounds}
+\begin{document}
+% Proposition A : flux de données (hors ligne : calibration ; en ligne : boucle de tri)
+\begin{tikzpicture}[font=\small, >={Latex[length=2mm]}, node distance=4mm and 6mm,
+		st/.style={draw, rounded corners=3pt, fill=#1, align=center, minimum height=1.05cm, text width=2.35cm, inner sep=3pt},
+		st/.default=white,
+		mod/.style={font=\scriptsize\ttfamily, text=black!60},
+		data/.style={draw, fill=green!10, align=center, inner sep=3pt, font=\scriptsize, shape=rectangle, rounded corners=0pt},
+		grp/.style={draw=#1, line width=0.8pt, rounded corners=6pt, inner sep=8pt}]
+	% ---- hors ligne
+	\node[st=blue!8] (b0) {\textbf{0} board\\ChArUco to print};
+	\node[st=blue!8, right=of b0] (b1) {\textbf{1} capture\\still stereo pairs};
+	\node[st=blue!8, right=of b1] (b2) {\textbf{2--3} intrinsics,\\stereo, rectification};
+	\node[st=blue!8, right=of b2] (b4) {\textbf{4} hand--eye\\teach, solve, touch};
+	\node[data, right=8mm of b4] (cal) {\texttt{calib/*.npz}\\$K, D, R, T, Q$\\$T_{GC}$};
+	\foreach \a/\b in {b0/b1, b1/b2, b2/b4} \draw[->] (\a) -- (\b);
+	\draw[->] (b4) -- (cal);
+	\node[mod, below=0mm of b0] {board};
+	\node[mod, below=0mm of b1] {cam};
+	\node[mod, below=0mm of b2] {calib};
+	\node[mod, below=0mm of b4] {calib, kin, robot};
+	\begin{scope}[on background layer]
+		\node[grp=blue!60, fit=(b0)(b4)(cal), label={[font=\small\bfseries, blue!60!black]above left:Offline: calibration (once)}] {};
+	\end{scope}
+	% ---- en ligne
+	\node[st=orange!10, below=22mm of b0] (o1) {stereo pair\\at observation pose};
+	\node[st=orange!10, right=of o1] (o2) {rectify +\\SGBM disparity};
+	\node[st=orange!10, right=of o2] (o3) {segment\\YOLOv8-seg};
+	\node[st=orange!10, right=of o3] (o4) {table plane +\\metric size};
+	\node[st=orange!10, right=of o4] (o5) {class by length,\\choose screw};
+	\node[st=orange!10, below=12mm of o5] (o6) {find bin\\ArUco (+ search)};
+	\node[st=orange!10, left=of o6] (o7) {close view\\re-measure};
+	\node[st=orange!10, left=of o7] (o8) {IK, grasp\\gripper check};
+	\node[st=orange!10, left=of o8] (o9) {drop in bin,\\back to obs.};
+	\node[data, left=8mm of o9] (log) {\texttt{pick\_log.jsonl}\\images, \texttt{.rrd}};
+	\foreach \a/\b in {o1/o2, o2/o3, o3/o4, o4/o5, o5/o6, o6/o7, o7/o8, o8/o9} \draw[->] (\a) -- (\b);
+	\draw[->] (o9) -- (log);
+	\draw[->, dashed] (o9.north) to[bend left=10] node[left, font=\scriptsize] {next screw} (o1.south);
+	\node[mod, below=0mm of o1] {cam, robot};
+	\node[mod, below=0mm of o2] {stereo};
+	\node[mod, below=0mm of o3] {segment};
+	\node[mod, below=0mm of o4] {measure};
+	\node[mod, below=0mm of o5] {measure, kin};
+	\node[mod, below=0mm of o6] {markers};
+	\node[mod, below=0mm of o7] {kin.look\_at};
+	\node[mod, below=0mm of o8] {kin, robot};
+	\node[mod, below=0mm of o9] {robot, viz};
+	\begin{scope}[on background layer]
+		\node[grp=orange!80!black, fit=(o1)(o5)(o9)(log), label={[font=\small\bfseries, orange!70!black]above left:Online: \texttt{6\_pick} / \texttt{7\_sort} loop}] (on) {};
+	\end{scope}
+	\draw[->, thick, green!40!black] (cal.south) -- (cal.south |- on.north) node[midway, right, font=\scriptsize] {read};
+	\node[data, fill=yellow!15, anchor=south east] at ([yshift=11mm]cal.north east) {\texttt{config.yaml}: every setting and method name, read by all scripts};
+\end{tikzpicture}
+\end{document}

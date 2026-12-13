@@ -11,6 +11,10 @@ Avec --robot (caméras montées sur le bras) : le couple est coupé au démarrag
 bras à la main ; ESPACE le bloque sans à-coup puis capture. Tant qu'il est bloqué, tu peux
 déplacer la mire et capturer plusieurs paires.
 
+Avec --robot --obs : le bras va à la pose d'observation automatique de 6_pick.py (même vue large
+que le pipeline) et y reste bloqué ; ESPACE capture, entre deux paires on change les vis sur la
+table (dataset de tas de vis, réglage de la séparation).
+
 Images : <dossier>/left/left_0001.png et <dossier>/right/right_0001.png
 (défaut : data/stereo/). Une paire n'est enregistrée que si la scène est immobile.
 
@@ -18,6 +22,7 @@ Exemples :
   python 1_capture.py                          caméras de config.yaml
   python 1_capture.py --left 0 --right 1
   python 1_capture.py --robot --out data/stereo_charuco
+  python 1_capture.py --robot --obs --out data/screws/tas_dataset
 """
 
 import argparse
@@ -26,7 +31,7 @@ import time
 import cv2
 import numpy as np
 
-from lib import cam, files, robot
+from lib import calib, cam, files, kin, robot
 
 
 def cam_source(value: str):
@@ -48,6 +53,8 @@ def main() -> None:
     ap.add_argument("--motion-thr", type=float, default=3.0,
                     help="refuse la paire si deux prises successives diffèrent de plus (niveaux de gris)")
     ap.add_argument("--robot", action="store_true", help="caméras sur le bras : couple coupé, ESPACE bloque le bras")
+    ap.add_argument("--obs", action="store_true",
+                    help="avec --robot : bras à la pose d'observation automatique de 6_pick.py, bloqué")
     ap.add_argument("--fake", action="store_true", help="avec --robot : bras simulé")
     ap.add_argument("--settle", type=float, default=0.8, help="attente après blocage du bras (s)")
     ap.add_argument("--config", default=None)
@@ -65,11 +72,25 @@ def main() -> None:
     grab = lambda flush=0: cam.grab_pair(caps, flush)  # noqa: E731
 
     bot = None
-    if args.robot:
+    held = False
+    if args.robot and args.obs:
+        # même calcul que 6_pick.py : la caméra gauche vise observation.target_xy depuis observation.distance
+        rcfg = cfg["robot"]
+        bot = robot.connect(rcfg, args.fake)
+        ocfg = rcfg.get("observation", {})
+        aim = np.array([*ocfg.get("target_xy", (0.056, -0.168)), float(rcfg.get("table_z", 0.046))])
+        hint = np.array(ocfg.get("q_hint", (20.0, -40.0, 0.0, 95.0, 95.0)), float)
+        q_obs = kin.look_at(bot["kin"], calib.load(cfg)["T_gripper_camL"], aim, float(ocfg.get("distance", 0.26)),
+                            hint, z_min=bot["z_min"] + 0.05)
+        robot.hold(bot)
+        input(f"Le bras va à la pose d'observation {np.round(q_obs, 1)}. Mains hors de la table, Entrée...")
+        robot.move_q(bot, q_obs, speed_deg_s=40.0, check=False, correct=False)
+        held = True
+        print("Bras bloqué à la pose d'observation : [ESPACE] capture, change les vis entre deux paires.")
+    elif args.robot:
         bot = robot.connect(cfg["robot"], args.fake, with_kin=False)
         input("TENEZ LE BRAS : le couple va être coupé. Entrée pour commencer...")
         robot.release(bot)
-    held = False
     idx, show_lines, flash = next_index(left_dir), False, 0
 
     while True:
@@ -126,7 +147,12 @@ def main() -> None:
     if bot is not None:
         if not held:
             robot.hold(bot)
-        input("TENEZ LE BRAS : le couple va être coupé à la déconnexion. Entrée pour terminer...")
+        rest = cfg["robot"].get("rest_pose")
+        if args.obs and rest is not None:
+            input("Retour à la pose de repos (le bras replié tient seul). Mains hors de la table, Entrée...")
+            robot.move_q(bot, np.array(rest, float), speed_deg_s=40.0, check=False, correct=False)
+        else:
+            input("TENEZ LE BRAS : le couple va être coupé à la déconnexion. Entrée pour terminer...")
         robot.disconnect(bot)
 
 

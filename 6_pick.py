@@ -316,21 +316,40 @@ def locate_bin(bin_, bot, pv, cal, k_, X, offset, bcfg, kind, args, rv=None):
 
 def look_for_bin(st: dict, args, q_obs, kind):
     """Bac `kind` absent de la vue large : un marqueur au bord de l'image n'est pas détecté à
-    chaque fois, donc nouvelles paires à la pose d'observation (--bin-retries). Rien n'est gardé
-    des prises précédentes : le bac a pu bouger. Renvoie le bac (markers.find_bin) ou None."""
+    chaque fois, donc nouvelles paires à la pose d'observation (--bin-retries) ; puis, si le bac est
+    sorti du champ (poussé par le bras), la base tourne à gauche et à droite de la pose
+    d'observation (--bin-search-deg) avec une paire à chaque angle. Le point de dépose est calculé
+    avec les angles réels de la vue où le bac est vu ; le bras revient ensuite à la pose
+    d'observation. Rien n'est gardé des prises précédentes : le bac a pu bouger. Renvoie le bac
+    (markers.find_bin) ou None."""
     if args.drop_at_obs or kind is None:
         return None
     bot, pv = st["bot"], st["pv"]
+    find = lambda img_l, img_r, q: markers.find_bin(  # noqa: E731
+        img_l, q, st["cal"], st["k_"], st["X"], st["offset"], st["bcfg"], kind, img_r=img_r)
     for k in range(args.bin_retries):
         if np.max(np.abs(robot.read_q(bot) - q_obs)) > 2.0:
             robot.move_q(bot, q_obs, speed_deg_s=args.transit_speed, check=False, correct=False)
         print(f"  bac {kind} non vu : nouvelle paire ({k + 1}/{args.bin_retries})")
         pv["status"] = f"recherche du bac {kind}"
         img_l, img_r, q = capture(bot, pv, args.settle)
-        b = markers.find_bin(img_l, q, st["cal"], st["k_"], st["X"], st["offset"], st["bcfg"], kind, img_r=img_r)
+        b = find(img_l, img_r, q)
         if b is not None:
             return b
-    return None
+    found = None
+    for d in [s * a for a in args.bin_search_deg for s in (1, -1)]:  # gauche, droite, puis plus loin
+        q_s = q_obs.copy()
+        q_s[0] += d  # shoulder_pan : seule la base tourne, la caméra garde sa hauteur et son inclinaison
+        print(f"  bac {kind} toujours non vu : rotation de la base de {d:+.0f}°")
+        pv["status"] = f"recherche du bac {kind} ({d:+.0f} deg)"
+        robot.move_q(bot, q_s, speed_deg_s=args.transit_speed, check=False, correct=False)
+        img_l, img_r, q = capture(bot, pv, args.settle)
+        found = find(img_l, img_r, q)
+        if found is not None:
+            print(f"  bac {kind} trouvé avec la base tournée de {d:+.0f}°")
+            break
+    robot.move_q(bot, q_obs, speed_deg_s=args.transit_speed, check=False, correct=False)
+    return found
 
 
 def go_rest(bot, rcfg, args) -> bool:
@@ -663,6 +682,9 @@ def build_parser(doc: str = __doc__) -> argparse.ArgumentParser:
     ap.add_argument("--confirm", action="store_true", help="demande une confirmation avant chaque mouvement")
     ap.add_argument("--bin-retries", type=int, default=2,
                     help="bac de la vis non vu dans la vue large : nombre de nouvelles paires pour le chercher")
+    ap.add_argument("--bin-search-deg", type=float, nargs="*", default=[15.0, 30.0], metavar="DEG",
+                    help="bac toujours non vu : rotations de la base essayées, à gauche puis à droite "
+                         "(défaut 15 30 -> +15, -15, +30, -30 ; rien = pas de rotation)")
     ap.add_argument("--drop-at-obs", action="store_true", help="ignore les bacs : dépose à la pose d'observation")
     ap.add_argument("--no-live", action="store_true", help="pas de fenêtre de retour vidéo")
     ap.add_argument("--viz", nargs="?", const="live", default=None, metavar="ESSAI.rrd",

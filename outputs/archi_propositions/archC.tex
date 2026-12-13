@@ -1,0 +1,46 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{tikz}\usetikzlibrary{arrows.meta, positioning, shapes.geometric}
+\begin{document}
+% Proposition C : organigramme d'une itération de 7_sort
+\begin{tikzpicture}[font=\small, >={Latex[length=2mm]}, node distance=5mm and 9mm,
+		a/.style={draw, rounded corners=3pt, fill=orange!10, align=center, text width=3.2cm, minimum height=0.9cm, inner sep=3pt},
+		d/.style={draw, diamond, aspect=2.3, fill=blue!8, align=center, inner sep=1pt, font=\footnotesize},
+		e/.style={draw, rounded corners=8pt, fill=green!12, align=center, inner sep=4pt},
+		mod/.style={font=\scriptsize\ttfamily, text=black!55, anchor=west}]
+	\node[e] (start) {observation pose};
+	\node[a, below=of start] (v1) {wide view: stereo pair,\\segment, measure};
+	\node[d, below=of v1] (q1) {isolated screw\\in a class?};
+	\node[e, right=of q1] (end) {table empty:\\stop};
+	\node[d, below=of q1] (q2) {its bin\\visible?};
+	\node[a, right=12mm of q2] (srch) {search the bin: new pairs,\\then base $\pm15^\circ$, $\pm30^\circ$};
+	\node[a, below=of q2] (v2) {close view: re-measure,\\grasp point, IK};
+	\node[d, below=of v2] (q3) {reachable?\\(wrist $\le 95^\circ$)};
+	\node[a, right=12mm of q3] (skip) {skip screw\\(\emph{out of reach})};
+	\node[a, below=of q3] (g) {pre-approach, descend,\\close gripper};
+	\node[d, below=of g] (q4) {screw held?};
+	\node[a, right=12mm of q4] (empty) {\emph{empty closure}:\\retry};
+	\node[a, below=of q4] (drop) {drop above the bin,\\log the attempt};
+	\draw[->] (start) -- (v1);
+	\draw[->] (v1) -- (q1);
+	\draw[->] (q1) -- node[above, font=\footnotesize] {no} (end);
+	\draw[->] (q1) -- node[right, font=\footnotesize] {yes} (q2);
+	\draw[->] (q2) -- node[above, font=\footnotesize] {no} (srch);
+	\draw[->] (srch.south) |- node[pos=0.25, right, font=\footnotesize] {found} (v2.east);
+	\draw[->] (q2) -- node[right, font=\footnotesize] {yes} (v2);
+	\draw[->] (v2) -- (q3);
+	\draw[->] (q3) -- node[above, font=\footnotesize] {no} (skip);
+	\draw[->] (q3) -- node[right, font=\footnotesize] {yes} (g);
+	\draw[->] (g) -- (q4);
+	\draw[->] (q4) -- node[above, font=\footnotesize] {no} (empty);
+	\draw[->] (q4) -- node[right, font=\footnotesize] {yes} (drop);
+	\coordinate (loop) at ([xshift=-14mm]v1.west);
+	\draw[->] (drop.west) -| (loop) -- (v1.west);
+	\draw[->] (skip.east) -- ++(5mm,0) |- ([yshift=2mm]v1.east);
+	\draw[->] (empty.east) -- ++(9mm,0) |- (v1.east);
+	\node[mod] at ([xshift=1mm]v1.east |- v1.south) {stereo, segment, measure};
+	\node[mod] at ([xshift=1mm]srch.east |- srch.south) {markers, robot};
+	\node[mod] at ([xshift=1mm, yshift=-1mm]v2.east |- v2.south) {kin.look\_at, measure};
+	\node[mod] at ([xshift=1mm]g.east |- g.south) {kin.ik, robot};
+	\node[mod] at ([xshift=1mm]drop.east |- drop.south) {markers, robot, viz};
+\end{tikzpicture}
+\end{document}
