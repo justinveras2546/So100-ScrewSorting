@@ -18,5 +18,5 @@ urdf/assets/
 !runs/*.rrd
 data/picks_sim/
 
-# Slides de soutenance (non versionnées)
-report/slides*
+# Rapport, slides et vidéo de soutenance (non versionnés)
+report/
