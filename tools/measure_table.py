@@ -60,7 +60,7 @@ def main() -> None:
         print(f"  écart-type              L {std[0]:.2f}  tige {std[1]:.2f}  tête {std[2]:.2f} mm")
         print(f"  erreur absolue moyenne  L {mae[0]:.2f}  tige {mae[1]:.2f}  tête {mae[2]:.2f} mm")
         if args.latex:
-            print(f"  % LaTeX : vue, n, Z moyen, L, tige, tête (moyenne +- écart-type), erreur absolue moyenne sur L")
+            print("  % LaTeX : vue, n, Z moyen, L, tige, tête (moyenne +- écart-type), erreur absolue moyenne sur L")
             m, s = vals.mean(axis=0), vals.std(axis=0)
             print(f"  {name} & {len(rows)} & {np.nanmean(depth):.0f} & ${m[0]:.2f} \\pm {s[0]:.2f}$ & "
                   f"${m[1]:.2f} \\pm {s[1]:.2f}$ & ${m[2]:.2f} \\pm {s[2]:.2f}$ & {mae[0]:.2f} \\\\")

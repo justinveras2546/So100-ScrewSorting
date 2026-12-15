@@ -69,9 +69,7 @@ def analysis_panel(scene: dict, target: dict | None, title: str) -> np.ndarray:
     return vis
 
 
-# ======================================================================
-# Retour vidéo continu (6_pick.py)
-# ======================================================================
+# --- Retour vidéo continu (6_pick.py) ---
 def start_preview(grab, cal: dict, bot: dict, T_gc: np.ndarray, display: bool = True) -> dict:
     """Lance un fil qui lit les caméras en continu. Ce fil est le SEUL à lire les caméras et à
     toucher aux fenêtres OpenCV : il affiche la caméra gauche (cible reprojetée avec les derniers

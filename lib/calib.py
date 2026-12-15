@@ -307,14 +307,6 @@ def f_rect(cal: dict) -> float:
     return float(cal["P1"][0, 0])
 
 
-def fundamental(cal: dict) -> np.ndarray:
-    """F = K2^-T [t]x R K1^-1, valable sur les pixels NON distordus (cours EP6, 7.1)."""
-    x, y, z = cal["T"].ravel()
-    tx = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
-    F = np.linalg.inv(cal["K2"]).T @ tx @ cal["R"] @ np.linalg.inv(cal["K1"])
-    return F / F[2, 2]
-
-
 def rectify(cal: dict, img_l: np.ndarray, img_r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Paire rectifiée (cartes calculées une fois, gardées dans cal["maps"])."""
     if "maps" not in cal:

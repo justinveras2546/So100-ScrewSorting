@@ -1,7 +1,7 @@
 task: segment
 mode: train
 model: yolov8n-seg.pt
-data: C:\Users\Ahmed Yassine\Desktop\Projet Computer Vision\screws_yolo_20261104_232420\data.yaml
+data: screws_yolo_20261104_232420/data.yaml
 epochs: 80
 time: null
 patience: 20
@@ -12,7 +12,7 @@ save_period: -1
 cache: false
 device: "0"
 workers: 2
-project: C:\Users\Ahmed Yassine\Desktop\Projet Computer Vision\runs
+project: runs
 name: screw_segmentation
 exist_ok: false
 pretrained: true
@@ -111,4 +111,4 @@ auto_augment: randaugment
 erasing: 0.4
 cfg: null
 tracker: tracktrack.yaml
-save_dir: C:\Users\Ahmed Yassine\Desktop\Projet Computer Vision\runs\screw_segmentation
+save_dir: runs/screw_segmentation

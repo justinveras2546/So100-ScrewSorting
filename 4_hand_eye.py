@@ -27,7 +27,7 @@ Exemples
   python 4_hand_eye.py collect --poses data/hand_eye/20261117_150000/poses.json --repeat 2
   python 4_hand_eye.py solve data/hand_eye/20261117_150000 --save
   python 4_hand_eye.py solve data/hand_eye/20261117_150000 --kinematic
-  python 4_hand_eye.py touch --corner 0
+  python 4_hand_eye.py touch --corner 0 --here
   (--fake : bras simulé, --images data/stereo : paires d'un dossier à la place des caméras)
 """
 
@@ -47,9 +47,7 @@ from lib.kin import ARM_JOINTS
 SESSIONS = "data/hand_eye"
 
 
-# ----------------------------------------------------------------------
-# Outils communs
-# ----------------------------------------------------------------------
+# --- Outils communs ---
 def load_calib_or_none(cfg: dict):
     return calib.load(cfg) if files.resolve(cfg["calib"]["stereo"]).exists() else None
 
@@ -81,9 +79,7 @@ def capture_static(bot, grab, settle_s: float):
     return img_l, img_r, q
 
 
-# ----------------------------------------------------------------------
-# teach : bras guidé à la main
-# ----------------------------------------------------------------------
+# --- teach : bras guidé à la main ---
 def cmd_teach(args, cfg) -> None:
     b, cal = cfg["board"], load_calib_or_none(cfg)
     folder = files.new_session(SESSIONS)
@@ -125,9 +121,7 @@ def cmd_teach(args, cfg) -> None:
     print(f"{len(meta['poses'])} poses -> {folder / 'poses.json'}")
 
 
-# ----------------------------------------------------------------------
-# collect : rejeu automatique
-# ----------------------------------------------------------------------
+# --- collect : rejeu automatique ---
 def cmd_collect(args, cfg) -> None:
     b = cfg["board"]
     src = json.loads(files.resolve(args.poses).read_text(encoding="utf-8"))
@@ -155,9 +149,7 @@ def cmd_collect(args, cfg) -> None:
     print(f"-> {folder}")
 
 
-# ----------------------------------------------------------------------
-# solve : calcul hors ligne
-# ----------------------------------------------------------------------
+# --- solve : calcul hors ligne ---
 def load_session(folder, b: dict, cal: dict, k_: dict, max_reproj: float) -> list[dict]:
     meta = json.loads((folder / "poses.json").read_text(encoding="utf-8"))
     out = []
@@ -307,9 +299,7 @@ def write_offsets(path, offsets) -> None:
     print(f"-> offsets écrits dans {path}")
 
 
-# ----------------------------------------------------------------------
-# touch : validation physique
-# ----------------------------------------------------------------------
+# --- touch : validation physique ---
 def pick_corner(view, wanted, img_shape):
     """Coin visé : `wanted` s'il est vu ; sans `wanted`, le coin vu le plus proche du centre de l'image."""
     if view is None:
@@ -326,7 +316,9 @@ def cmd_touch(args, cfg) -> None:
     cal = calib.load(cfg)
     if cal["T_gripper_camL"] is None:
         raise SystemExit("Pas de main-oeil : lancer 'solve --save' d'abord")
-    obs = rcfg.get("scan_poses", [])[args.obs] if args.obs_q is None else args.obs_q
+    if args.obs_q is None and not args.here:
+        raise SystemExit("Pose d'observation : --here (bras placé à la main) ou --obs-q (5 angles)")
+    obs = args.obs_q
     with robot.session(rcfg, args.fake) as bot, cam.source(cfg["camera"], args.images) as grab:
         k_ = bot["kin"]
         try:
@@ -418,7 +410,6 @@ def cmd_touch(args, cfg) -> None:
             input("TENEZ LE BRAS : le couple va être coupé. Entrée pour terminer...")
 
 
-# ----------------------------------------------------------------------
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fake", action="store_true", help="bras simulé")
@@ -446,8 +437,7 @@ def main() -> None:
 
     v = sub.add_parser("touch", help="validation : pince sur un coin de la mire")
     v.add_argument("--corner", type=int, default=None, help="id du coin visé (défaut : le plus central vu)")
-    v.add_argument("--obs", type=int, default=0, help="indice de robot.scan_poses")
-    v.add_argument("--obs-q", type=float, nargs=5, default=None, help="ou 5 angles d'observation (°)")
+    v.add_argument("--obs-q", type=float, nargs=5, default=None, help="5 angles d'observation (°)")
     v.add_argument("--here", action="store_true", help="pose d'observation = bras placé à la main au départ")
     v.add_argument("--no-offset", action="store_true", help="ignore robot.vision_offset_mm")
     v.add_argument("--hover", type=float, default=0.03, help="hauteur d'approche (m)")

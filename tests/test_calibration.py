@@ -84,7 +84,7 @@ def test_hand_eye_recovers_transform_and_flips():
     rng = np.random.default_rng(2)
     T_gc_true = make_T(rot_z(90), [0.03, -0.01, 0.05])  # caméra regarde le long de z pince (vers le bas)
     T_base_board = make_T(rot_z(20), [0.20, -0.05, 0.0])
-    T_bg, T_cb, views = [], [], []
+    T_bg, T_cb = [], []
     for i in range(15):
         # pince au-dessus de la mire avec des rotations variées sur plusieurs axes
         R = rot_z(rng.uniform(-60, 60)) @ rot_x(180 + rng.uniform(-30, 30)) @ rot_y(rng.uniform(-30, 30))

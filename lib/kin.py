@@ -150,9 +150,7 @@ def ik(kin: dict, T_target: np.ndarray, q_init=None, tol_pos: float = 2e-3, tol_
     return q
 
 
-# ======================================================================
-# Caméra <-> base
-# ======================================================================
+# --- Caméra <-> base ---
 def ik_tilted(kin: dict, p_target, roll_deg: float, q_init=None, max_tilt_deg: float = 45.0,
               tol_pos: float = 2e-3) -> tuple[np.ndarray, float]:
     """IK en position seule, pour la dépose (on lâche une vis : l'orientation importe peu) :

@@ -32,9 +32,7 @@ class SafetyError(RuntimeError):
     """Consigne refusée par un garde-fou (workspace, vitesse)."""
 
 
-# ======================================================================
-# Connexion
-# ======================================================================
+# --- Connexion ---
 def connect(rcfg: dict, fake: bool = False, with_kin: bool = True) -> dict:
     """Connecte le bras (ou crée un bras simulé : position lue = dernière consigne)."""
     motion = rcfg.get("motion", {})
@@ -116,9 +114,7 @@ def session(rcfg: dict, fake: bool = False, with_kin: bool = True):
         disconnect(bot)
 
 
-# ======================================================================
-# Lecture / écriture
-# ======================================================================
+# --- Lecture / écriture ---
 def read(bot: dict) -> dict:
     """Positions de tous les moteurs {nom: valeur}."""
     if bot["hw"] is None:
@@ -184,9 +180,7 @@ def hold(bot: dict) -> np.ndarray:
     return np.array([pos[n] for n in ARM_JOINTS])
 
 
-# ======================================================================
-# Garde-fous
-# ======================================================================
+# --- Garde-fous ---
 def check_pose(bot: dict, T: np.ndarray) -> None:
     """Lève SafetyError si la position TCP sort du workspace."""
     x, y, z = T[:3, 3]
@@ -214,9 +208,7 @@ def reachable(bot: dict, T: np.ndarray) -> bool:
         return False
 
 
-# ======================================================================
-# Mouvements
-# ======================================================================
+# --- Mouvements ---
 def move_q(bot: dict, q_arm, speed_deg_s: float | None = None, check: bool = True, correct: bool = True) -> None:
     """Interpolation linéaire articulaire à ~rate_hz, vitesse bornée par max_speed, puis
     correction de l'erreur statique (correct=False : sans, pour les trajets qui n'ont pas

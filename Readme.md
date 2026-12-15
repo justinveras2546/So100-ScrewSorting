@@ -2,8 +2,8 @@
 
 An SO-101 arm (LeRobot) with an eye-in-hand stereo pair: it finds the screws on the table,
 measures them in millimetres, grasps them and sorts them by length into bins located by ArUco
-markers. Final project of the Computer Vision course (IP Paris); the report and slides are in
-`report/`.
+markers. Final project of the Computer Vision course (IP Paris); the report and slides are submitted
+separately.
 
 ## Layout
 

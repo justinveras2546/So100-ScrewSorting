@@ -18,9 +18,7 @@ import numpy as np
 from lib import calib, stereo
 
 
-# ======================================================================
-# Plan de table (RANSAC)
-# ======================================================================
+# --- Plan de table (RANSAC) ---
 def fit_plane_lsq(pts: np.ndarray) -> tuple[np.ndarray, float]:
     """Plan des moindres carrés (ACP) sur des points Nx3."""
     c = pts.mean(axis=0)
@@ -78,9 +76,7 @@ def table_plane(points: np.ndarray, exclude: np.ndarray | None = None, thresh: f
     return n, d, float(inl.mean())
 
 
-# ======================================================================
-# Mesure d'une pièce
-# ======================================================================
+# --- Mesure d'une pièce ---
 def width_profile(pts2: np.ndarray, n_bins: int = 40) -> tuple[np.ndarray, np.ndarray]:
     """Profil de largeur (centres des tranches, largeurs) d'un nuage 2D (axe, perpendiculaire)."""
     s, t = pts2[:, 0], pts2[:, 1]
@@ -206,9 +202,7 @@ def grasp_point(m: dict, from_head: float = 0.35, past_head: float = 0.005) -> n
     return m["center"] + m["axis"] * (s_head + np.sign(s_tip - s_head) * max(d, 0.0))
 
 
-# ======================================================================
-# Scène complète
-# ======================================================================
+# --- Scène complète ---
 def touches_border(mask: np.ndarray, margin: int = 25) -> bool:
     """Pièce coupée par le bord de l'image : non mesurable."""
     return bool(mask[:margin].any() or mask[-margin:].any() or mask[:, :margin].any() or mask[:, -margin:].any())

@@ -103,7 +103,6 @@ Code comments and console messages are in French.
   calib/           calibrations used for the results in the report
   data/            recorded pairs, grasp and touch-test logs
   runs/            Rerun recordings (.rrd) of two real sorting sessions
-  report/          report and slides (LaTeX, Polytechnique template)
 
 The robot STL meshes (urdf/assets/) are not versioned: they are only used
-for the Rerun display.
+for the Rerun display. The report and slides are submitted separately.

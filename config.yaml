@@ -236,10 +236,3 @@ robot:
     target_xy: [0.056, -0.168]
     distance: 0.26
     q_hint: [20.0, -40.0, 0.0, 95.0, 95.0]  # posture de référence (deg) : la pose calculée en reste proche
-
-  # Poses d'observation de 4_hand_eye.py touch --obs (angles driver en deg : shoulder_pan,
-  # shoulder_lift, elbow_flex, wrist_flex, wrist_roll). TODO: relever en téléopération.
-  scan_poses:
-    - [0.0, 0.0, 0.0, 0.0, 0.0]
-    - [20.0, 0.0, 0.0, 0.0, 0.0]
-    - [-20.0, 0.0, 0.0, 0.0, 0.0]
